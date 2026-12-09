@@ -7,6 +7,9 @@
 - SQLite FTS5 全文索引约 310 MB，正文命中带高亮摘要
 - 数据截止 **2026-12-09**（2026-06 快照 + 官方 API 增量）
 
+[**⬇ 下载数据包**](https://github.com/NaughtDZ/danbooru-wiki-offline/releases/latest) ·
+[源码](https://github.com/NaughtDZ/danbooru-wiki-offline)
+
 ![首页](docs/screenshot.png)
 
 ## 功能
@@ -32,9 +35,14 @@ cd danbooru-wiki-offline
 
 ### 2. 获取数据（二选一）
 
-**A. 下载现成数据包**（推荐，见 [Releases](../../releases)）
+**A. 下载现成数据包**（推荐，[Releases](https://github.com/NaughtDZ/danbooru-wiki-offline/releases/latest)）
 
-下载 `danbooru-wiki-data.zip`，解压后把 `data/` 目录放到 `site/data/`，即：
+| 文件 | 大小 | 内容 |
+|---|---|---|
+| `danbooru-wiki-data-core.zip` | 45 MB | 标题/别名索引 + 全部词条正文，标题搜索与浏览完整可用 |
+| `danbooru-wiki-data-full.zip` | 180 MB | 额外含 SQLite FTS5 全文索引，支持正文搜索 |
+
+解压后把 `data/` 目录放到 `site/data/`，即：
 
 ```
 site/data/meta.json
