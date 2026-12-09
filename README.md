@@ -1,0 +1,116 @@
+# Danbooru Wiki 离线版
+
+把 Danbooru 的整套 Wiki——标签定义、角色 / 作品 / 画师条目、术语、站务帮助——搬到本地，
+用一个**零第三方依赖**的 Python 小服务 + 静态网页来浏览和全文检索，断网也能查。
+
+- **290,564 条词条** / **295,012 个别名**（中 / 日 / 韩 / 英）
+- SQLite FTS5 全文索引约 310 MB，正文命中带高亮摘要
+- 数据截止 **2026-12-09**（2026-06 快照 + 官方 API 增量）
+
+![首页](docs/screenshot.png)
+
+## 功能
+
+- **即时搜索**：标题 / 别名的精确、前缀、子串匹配，输入时实时下拉建议；按 `/` 聚焦搜索框
+- **全文搜索**：FTS5 索引整篇正文；中文查询自动走 LIKE 兜底
+- **DText 渲染**：`[[内链]]`、`"文字":URL`、`h4#anchor.` 标题、多层列表、引用、代码块、`[expand]` 折叠、
+  `[b]/[i]/[u]/[spoiler]`、`{{模板}}`、`!post #id` 等；站内链接可直接跳转
+- **词条页**：别名点选、自动目录、正文提及的相关标签、上一篇 / 下一篇、在线对照链接
+- **入口**：按首字母浏览、最近更新、随机词条（`R` 键）、91 篇帮助文档
+- 深色 / 浅色主题、移动端适配
+
+![词条页](docs/screenshot-page.png)
+
+## 快速开始
+
+### 1. 获取代码
+
+```bash
+git clone https://github.com/NaughtDZ/danbooru-wiki-offline.git
+cd danbooru-wiki-offline
+```
+
+### 2. 获取数据（二选一）
+
+**A. 下载现成数据包**（推荐，见 [Releases](../../releases)）
+
+下载 `danbooru-wiki-data.zip`，解压后把 `data/` 目录放到 `site/data/`，即：
+
+```
+site/data/meta.json
+site/data/index.json
+site/data/pages/0000.json ...
+site/data/wiki.db
+```
+
+**B. 从源头自行构建**
+
+```bash
+# HuggingFace 快照，约 137 MB；国内可先设置代理：set DB_PROXY=http://127.0.0.1:2333
+python tools/download_dataset.py
+
+# 可选：用 Danbooru API 补抓快照之后更新的词条（需要能访问 danbooru.donmai.us）
+python tools/fetch_incremental.py
+
+# 生成分片索引 + SQLite FTS5（约 40 秒，输出 400 MB 左右）
+python tools/build.py
+```
+
+只想先跑起来、不要全文索引的话：`python tools/build.py --no-fts`。
+
+### 3. 启动
+
+```bash
+python serve.py
+```
+
+Windows 也可以双击 **`启动离线Wiki.bat`**，会自动打开浏览器。
+默认地址 <http://127.0.0.1:8765/>（端口被占用时自动顺延），关闭命令行窗口即停止。
+
+> 必须通过这个本地服务打开，不能直接双击 `site/index.html`：
+> 浏览器在 `file://` 下会阻止页面读取本地 JSON 数据和全文搜索接口。
+
+## 常用操作
+
+| 操作 | 说明 |
+|---|---|
+| `/` | 聚焦搜索框 |
+| `Enter` | 搜索（标题 / 别名优先，正文其次） |
+| `R` | 随机词条 |
+| `Esc` | 关闭搜索建议 |
+| 右上角 ◐ | 切换深色 / 浅色主题 |
+
+## 目录结构
+
+```
+danbooru-wiki-offline/
+├─ 启动离线Wiki.bat      # Windows 一键启动（GBK 编码）
+├─ serve.py              # 静态站点 + 搜索 API，仅绑定 127.0.0.1
+├─ tools/
+│  ├─ download_dataset.py    # 从 HuggingFace 下载快照
+│  ├─ fetch_incremental.py   # 从 Danbooru API 增量抓取
+│  └─ build.py               # 生成分片 + 索引 + FTS5 数据库
+├─ site/
+│  ├─ index.html
+│  ├─ assets/{app.js,style.css}
+│  └─ data/              # 构建产物，不入库（.gitignore）
+└─ docs/                 # 截图
+```
+
+## 数据来源与许可
+
+- 词条内容来自 [Danbooru](https://danbooru.donmai.us/) wiki，由社区以
+  [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 发布，版权归原作者所有。
+- 基础快照：[`patvessel/danbooru-wiki-2606`](https://huggingface.co/datasets/patvessel/danbooru-wiki-2606)（2026-06-01）。
+- 增量：Danbooru 官方 `wiki_pages.json` API（`search[updated_at]=>2026-06-01`）。
+- 本项目**代码**以 MIT 许可发布；**数据**不包含在本仓库的 Git 历史中，
+  通过 Release 数据包或自行构建获得，使用时请遵守 CC BY-SA 4.0 与 Danbooru 的站点政策。
+
+> 内容提示：Wiki 正文是社区原文，包含成人向标签的解释性描述，请酌情使用。
+
+## 说明
+
+- `启动离线Wiki.bat` 以 **GBK/ANSI** 编码保存（cmd 默认按 936 代码页解析）。
+  如果要编辑它，请保持 ANSI/GBK 另存；存成 UTF-8（无 BOM）会让 cmd 把中文拆成乱码命令。
+- 搜索服务只监听 `127.0.0.1`，不对局域网开放。
+- 重新构建后浏览器若显示旧数据，强制刷新一次即可（接口已带 `no-cache`）。

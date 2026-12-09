@@ -1,0 +1,10 @@
+# generated site data (hundreds of MB) — rebuild with tools/build.py
+site/data/
+
+# raw snapshots / incremental dumps / scratch files
+_tmp/
+
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
