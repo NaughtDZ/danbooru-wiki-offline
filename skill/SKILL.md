@@ -39,26 +39,6 @@ $CLI  = "$WIKI\tools\wiki_client.py"
 
 `analyze` / `check` / `resolve` 的结果还会带 **Danbooru 分类**（`category` / `category_id` / `is_quality` / `post_count`），见下一节。
 
-## 2.5 标签分类（重要）
-
-wiki 已收录 Danbooru 官方 tag 分类，写提示词时按分类处理：
-
-| category | 含义 | 提示词里的用法 |
-|---|---|---|
-| `general`（0） | 外观、服装、动作、场景、构图 | 主体内容，占大多数 |
-| `artist`（1） | 画师 | 放末尾，或按模型语法写成 `by <artist>`；只留 1–2 个 |
-| `copyright`（3） | 作品 / 系列 | 和角色成对出现（如 `hatsune_miku, vocaloid`） |
-| `character`（4） | 角色 | 角色名 + 作品名；同名角色用 `character_(series)` 消歧 |
-| `meta`（5） | 元数据、质量、评级 | 质量标签置顶；`commentary` / `translation_request` / `bad_id` 等**不要**放进生图提示词 |
-| `quality`（金） | meta 中的质量子集（`is_quality=true`） | `highres` / `masterpiece` / `best_quality` 选 1–2 个放开头 |
-
-规则：
-
-- `category=meta` 且 `is_quality=false` 的 tag 默认**不写入**最终提示词。
-- 有 `character` 时尽量补一个 `copyright` 作品 tag，避免模型混淆。
-- `artist` 标签不要和通用风格标签（`watercolor_(medium)` 等）堆在一起，二选一。
-- 质量标签不要超过 2–3 个，`absurdres` 和 `highres` 通常二选一。
-
 ## 2. 五类任务的标准流程
 
 ### A. 查询 / 解释标签
@@ -92,6 +72,26 @@ wiki 已收录 Danbooru 官方 tag 分类，写提示词时按分类处理：
 1. 定主题：`& $PY $CLI random` 抽 1–2 个词条找灵感，或按用户偏好（可爱、赛博、奇幻、日常）自定。
 2. 组合：主体（1girl/1boy/2girls…）+ 外观 + 服装 + 动作 + 场景 + 构图 + 光照 + 风格。
 3. 每个 tag `check`；给出 3 个不同方向的短方案（各 20–40 tag），让用户挑一个再扩写。
+
+## 2.5 标签分类（重要）
+
+wiki 已收录 Danbooru 官方 tag 分类，写提示词时按分类处理：
+
+| category | 含义 | 提示词里的用法 |
+|---|---|---|
+| `general`（0） | 外观、服装、动作、场景、构图 | 主体内容，占大多数 |
+| `artist`（1） | 画师 | 放末尾，或按模型语法写成 `by <artist>`；只留 1–2 个 |
+| `copyright`（3） | 作品 / 系列 | 和角色成对出现（如 `hatsune_miku, vocaloid`） |
+| `character`（4） | 角色 | 角色名 + 作品名；同名角色用 `character_(series)` 消歧 |
+| `meta`（5） | 元数据、质量、评级 | 质量标签置顶；`commentary` / `translation_request` / `bad_id` 等**不要**放进生图提示词 |
+| `quality`（金） | meta 中的质量子集（`is_quality=true`） | `highres` / `masterpiece` / `best_quality` 选 1–2 个放开头 |
+
+规则：
+
+- `category=meta` 且 `is_quality=false` 的 tag 默认**不写入**最终提示词。
+- 有 `character` 时尽量补一个 `copyright` 作品 tag，避免模型混淆。
+- `artist` 标签不要和通用风格标签（`watercolor_(medium)` 等）堆在一起，二选一。
+- 质量标签不要超过 2–3 个，`absurdres` 和 `highres` 通常二选一。
 
 ## 3. 提示词结构（Danbooru tag 串的推荐顺序）
 
