@@ -856,10 +856,11 @@ class Handler(SimpleHTTPRequestHandler):
 
     def api_search(self, qs):
         query = self.arg(qs, "q").strip()
-        limit = max(1, min(int(self.arg(qs, "limit", "20") or 20), 100))
+        limit = max(1, min(int(self.arg(qs, "limit", "50") or 50), 500))
+        offset = max(0, int(self.arg(qs, "offset", "0") or 0))
         mode = (self.arg(qs, "mode", "auto") or "auto").lower()
-        if mode not in ("auto", "title", "fulltext"):
-            raise ValueError("mode must be auto, title or fulltext")
+        if mode not in ("auto", "fuzzy", "title", "fulltext"):
+            raise ValueError("mode must be auto, fuzzy, title or fulltext")
         category = None
         cat_raw = self.arg(qs, "category").strip().lower()
         if cat_raw:
@@ -872,7 +873,9 @@ class Handler(SimpleHTTPRequestHandler):
                         "category must be general/artist/copyright/character/meta or 0/1/3/4/5"
                     )
         if not query:
-            self.send_json({"query": "", "mode": "empty", "results": []})
+            self.send_json(
+                {"query": "", "mode": "empty", "results": [], "total": 0, "offset": 0, "limit": limit}
+            )
             return
         if not os.path.exists(DB_PATH):
             self.send_json({"query": query, "mode": "unavailable", "results": [], "error": "no index"}, 200)
@@ -880,22 +883,37 @@ class Handler(SimpleHTTPRequestHandler):
 
         conn = open_db()
         try:
-            results = []
-            if mode in ("auto", "title"):
-                results.extend(self.search_titles(conn, query, limit, category))
-            if mode == "fulltext" or (mode == "auto" and len(results) < limit):
-                wanted = limit if mode == "fulltext" else limit - len(results)
-                seen = {r["id"] for r in results}
-                for r in self.search_fulltext(conn, query, wanted + len(seen), category):
-                    if r["id"] not in seen:
-                        results.append(r)
-                    if len(results) >= limit:
-                        break
+            if mode == "fuzzy":
+                total = self.count_titles(conn, query, category)
+                results = self.search_titles(conn, query, limit, category, offset)
+            else:
+                results = []
+                if mode in ("auto", "title"):
+                    results.extend(self.search_titles(conn, query, limit, category, offset))
+                if mode == "fulltext" or (mode == "auto" and len(results) < limit):
+                    wanted = limit if mode == "fulltext" else limit - len(results)
+                    seen = {r["id"] for r in results}
+                    for r in self.search_fulltext(conn, query, wanted + len(seen), category):
+                        if r["id"] not in seen:
+                            results.append(r)
+                        if len(results) >= limit:
+                            break
+                total = len(results) if offset == 0 else None
         finally:
             conn.close()
-        self.send_json({"query": query, "mode": mode, "count": len(results), "results": results[:limit]})
+        self.send_json(
+            {
+                "query": query,
+                "mode": mode,
+                "count": len(results),
+                "total": total,
+                "offset": offset,
+                "limit": limit,
+                "results": results[:limit],
+            }
+        )
 
-    def search_titles(self, conn, query, limit, category=None):
+    def count_titles(self, conn, query, category=None):
         q = query.lower()
         like = "%" + q.replace("%", "\\%").replace("_", "\\_") + "%"
         where = "(lower(title) LIKE ? ESCAPE '\\' OR lower(aliases) LIKE ? ESCAPE '\\')"
@@ -903,11 +921,25 @@ class Handler(SimpleHTTPRequestHandler):
         if category is not None:
             where += " AND category = ?"
             params.append(category)
-        params.extend([q, q + "%", limit])
+        return conn.execute("SELECT COUNT(*) FROM pages WHERE " + where, tuple(params)).fetchone()[0]
+
+    def search_titles(self, conn, query, limit, category=None, offset=0):
+        q = query.lower()
+        like = "%" + q.replace("%", "\\%").replace("_", "\\_") + "%"
+        prefix = q.replace("%", "\\%").replace("_", "\\_") + "%"
+        where = "(lower(title) LIKE ? ESCAPE '\\' OR lower(aliases) LIKE ? ESCAPE '\\')"
+        params = [like, like]
+        if category is not None:
+            where += " AND category = ?"
+            params.append(category)
+        params.extend([q, prefix, like, prefix, limit, offset])
         rows = conn.execute(
             "SELECT id,title,aliases,updated_at,category,post_count FROM pages WHERE " + where
             + " ORDER BY CASE WHEN lower(title)=? THEN 0"
-            + " WHEN lower(title) LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, length(title) LIMIT ?",
+            + " WHEN lower(title) LIKE ? ESCAPE '\\' THEN 1"
+            + " WHEN lower(aliases) LIKE ? ESCAPE '\\' THEN 2 ELSE 3 END,"
+            + " CASE WHEN lower(title) LIKE ? ESCAPE '\\' THEN length(title) ELSE 0 END,"
+            + " post_count DESC LIMIT ? OFFSET ?",
             tuple(params),
         ).fetchall()
         out = []

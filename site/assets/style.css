@@ -558,3 +558,22 @@ mark { background: color-mix(in srgb, var(--mark) 22%, transparent); color: var(
   .quick-links { grid-template-columns: 1fr; }
   .hero { padding-top: 16px; }
 }
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 24px 0 8px;
+}
+.pager-info { color: var(--text-dim); font-size: 13px; }
+.pager .btn.disabled { opacity: 0.35; pointer-events: none; }
+.pager select {
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text);
+  font-size: 13px;
+}

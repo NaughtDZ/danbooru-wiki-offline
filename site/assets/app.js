@@ -170,8 +170,10 @@
     } else if (parts[0] === "search") {
       var q = query.get("q") || "";
       var semantic = query.get("semantic") === "1";
+      var page = parseInt(query.get("page") || "1", 10) || 1;
+      var size = parseInt(query.get("size") || localStorage.getItem("dbw-page-size") || "50", 10) || 50;
       input.value = q;
-      renderSearch(q, semantic);
+      renderSearch(q, semantic, page, size);
     } else if (parts[0] === "help") {
       renderHelp();
     } else if (parts[0] === "recent") {
@@ -320,12 +322,13 @@
       });
   }, 220);
 
-  function renderSearch(query, semantic) {
+  function renderSearch(query, semantic, page, size) {
     var q = (query || "").trim();
     document.title = q ? q + " · 搜索 · Danbooru Wiki" : "搜索 · Danbooru Wiki";
     if (!q) {
-      app.innerHTML = '<div class="hero"><h1>搜索</h1><p>输入标签名、角色名、画师名或任何关键词。' +
-        "支持中文与日文别名。开启「语义」后按回车会走向量检索。</p></div>";
+      app.innerHTML = '<div class="hero"><h1>搜索</h1><p>输入标签名、角色名、画师名或任何关键词，' +
+        "支持残缺词（如 <code>miku</code>、<code>twintail</code>）。支持中文与日文别名。" +
+        "开启「语义」后按回车会走向量检索。</p></div>";
       input.focus();
       return;
     }
@@ -337,25 +340,59 @@
       runSemantic(q, { reason: "explicit" });
       return;
     }
-    var local = searchLocal(q, 80);
-    state._localIds = new Set(local.map(function (r) { return r.id; }));
-    state._searchToken = q;
+    size = [50, 100, 200].indexOf(size) >= 0 ? size : 50;
+    page = Math.max(1, page || 1);
+    var offset = (page - 1) * size;
     app.innerHTML =
       '<div class="crumb"><a href="#/">首页</a><span>/</span>搜索</div>' +
-      '<div class="page-head"><h1>' + esc(q) + "</h1>" +
-      '<span class="sub">' + (local.length ? num(local.length) + " 个标题/别名匹配" : "没有标题或别名匹配") + "</span></div>" +
-      (local.length
-        ? '<div class="result-list">' + local.map(function (r) {
-            var names = r.aliases ? r.aliases.split("\n") : [];
-            var shown = names.slice(0, 5).join(" · ") + (names.length > 5 ? " …" : "");
-            return '<a class="result" href="#/p/' + r.id + '">' +
-              '<span class="r-title">' + esc(r.title) + "</span>" + catBadge(r.title, r.category) +
-              (names.length ? '<div class="r-body">' + esc(shown) + "</div>" : "") +
-              "</a>";
-          }).join("") + "</div>"
-        : '<div class="empty-state">试试全文搜索，或检查拼写（Danbooru 标签通常使用下划线）。</div>') +
-      '<div id="ftsResults"></div><div id="semanticResults"></div>';
-    searchFts(q, q, local.length);
+      '<div class="page-head"><h1>' + esc(q) + '</h1><span class="sub" id="searchSub">搜索中…</span></div>' +
+      '<div id="searchResults"></div><div id="pager"></div><div id="semanticResults"></div>';
+    fetch("/api/search?q=" + encodeURIComponent(q) + "&mode=fuzzy&limit=" + size + "&offset=" + offset)
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        var sub = document.getElementById("searchSub");
+        if (sub) sub.textContent = num(data.total != null ? data.total : data.count) + " 条匹配";
+        var el = document.getElementById("searchResults");
+        if (!el) return;
+        if (!data.results.length) {
+          el.innerHTML = '<div class="empty-state">没有匹配「' + esc(q) +
+            '」的词条。试试更短的关键词，或检查拼写。</div>';
+          if (page === 1) runSemantic(q, { reason: "fallback" });
+          return;
+        }
+        el.innerHTML = '<div class="result-list">' + data.results.map(function (r) {
+          var names = (r.aliases || []).slice(0, 6).join(" · ");
+          return '<a class="result" href="#/p/' + r.id + '">' +
+            '<span class="r-title">' + esc(r.title) + "</span>" + catBadge(r.title, r.category_id) +
+            (names ? '<div class="r-body">' + esc(names) + "</div>" : "") +
+            "</a>";
+        }).join("") + "</div>";
+        renderPager(q, data.total || data.count || data.results.length, page, size);
+      })
+      .catch(function (err) {
+        var el = document.getElementById("searchResults");
+        if (el) el.innerHTML = '<div class="empty-state">搜索失败：' + esc(err.message) + "</div>";
+      });
+  }
+
+  function renderPager(q, total, page, size) {
+    var el = document.getElementById("pager");
+    if (!el) return;
+    var pages = Math.max(1, Math.ceil(total / size));
+    if (pages <= 1) { el.innerHTML = ""; return; }
+    function link(p) { return "#/search?q=" + encodeURIComponent(q) + "&page=" + p + "&size=" + size; }
+    el.innerHTML = '<div class="pager">' +
+      (page > 1 ? '<a class="btn" href="' + link(page - 1) + '">← 上一页</a>' : '<span class="btn disabled">← 上一页</span>') +
+      '<span class="pager-info">第 ' + page + " / " + pages + " 页 · 共 " + num(total) + " 条</span>" +
+      (page < pages ? '<a class="btn" href="' + link(page + 1) + '">下一页 →</a>' : '<span class="btn disabled">下一页 →</span>') +
+      '<select id="pageSize">' + [50, 100, 200].map(function (n) {
+        return '<option value="' + n + '"' + (n === size ? " selected" : "") + ">每页 " + n + "</option>";
+      }).join("") + "</select></div>";
+    var sel = document.getElementById("pageSize");
+    if (sel) sel.addEventListener("change", function () {
+      localStorage.setItem("dbw-page-size", this.value);
+      setHash("/search?q=" + encodeURIComponent(q) + "&page=1&size=" + this.value);
+    });
   }
 
   function runSemantic(query, opts) {

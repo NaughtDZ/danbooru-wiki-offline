@@ -201,20 +201,26 @@ print(call("/prompt/check", {"tags": ["1girl", "blie_eyes"]}))</pre>
 
       <div class="ep" id="search">
         <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/v1/search</span></div>
-        <p class="ep-title">搜索词条。默认先匹配标题/别名，再用 FTS5 全文补足。</p>
+        <p class="ep-title">搜索词条。默认先匹配标题/别名，再用 FTS5 全文补足。
+          <code>mode=fuzzy</code> 用子串匹配（残缺词也能搜到，如 <code>miku</code> → <code>hatsune_miku</code>），
+          带 <code>total</code> 和 <code>offset</code>，适合前端分页。</p>
         <h4>参数</h4>
         <table>
           <tr><th>参数</th><th>类型</th><th>说明</th></tr>
           <tr><td><code>q</code></td><td>string</td><td>必填，关键词（中/日/英均可）</td></tr>
-          <tr><td><code>limit</code></td><td>int</td><td>1–100，默认 20</td></tr>
-          <tr><td><code>mode</code></td><td>enum</td><td><code>auto</code>（默认）/ <code>title</code> / <code>fulltext</code></td></tr>
+          <tr><td><code>limit</code></td><td>int</td><td>1–500，默认 50</td></tr>
+          <tr><td><code>offset</code></td><td>int</td><td>分页偏移，默认 0（配合 <code>limit</code>）</td></tr>
+          <tr><td><code>mode</code></td><td>enum</td><td><code>auto</code>（默认）/ <code>fuzzy</code>（子串+分页）/ <code>title</code> / <code>fulltext</code></td></tr>
           <tr><td><code>category</code></td><td>enum</td><td><code>general</code>/<code>artist</code>/<code>copyright</code>/<code>character</code>/<code>meta</code> 或 0/1/3/4/5，只返回该分类</td></tr>
         </table>
         <h4>响应</h4>
         <pre class="code"><button class="copy">复制</button>{
   "query": "twintails",
-  "mode": "auto",
+  "mode": "fuzzy",
   "count": 2,
+  "total": 33,
+  "offset": 0,
+  "limit": 50,
   "results": [
     {"id": 45, "title": "twintails", "aliases": ["双马尾", "ツインテール"], "snippet": "", "match": "title"},
     {"id": 9820, "title": "short_twintails", "aliases": ["短双马尾"], "snippet": "", "match": "title"}

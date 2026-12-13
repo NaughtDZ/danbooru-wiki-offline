@@ -21,6 +21,8 @@
 - **词条页**：别名点选、自动目录、正文提及的相关标签、上一篇 / 下一篇、在线对照链接
 - **标签分类**：每条词条带 Danbooru 官方分类（general / artist / copyright / character / meta）与
   `is_quality` 质量标记、`post_count`，搜索、API、Skill 都可用
+- **关键词搜索**：标题/别名子串匹配，残缺词也能搜（`miku` → `hatsune_miku`、`twintail` → `twintails`）；
+  `limit` / `offset` 分页，网页每页可选 50 / 100 / 200
 - **概念检索**：`/api/v1/concept` 把「作品 + 属性 + 角色类型」的自然语言描述拆成字面词和同义词，
   用 FTS 组合检索并按分类/热度排序（如「Fate/Apocrypha 少年 femboy 角色」→ `astolfo_(fate)`）
 - **可选语义搜索**：接任意 OpenAI 兼容的 embedding 服务（LM Studio / Ollama / vLLM），
