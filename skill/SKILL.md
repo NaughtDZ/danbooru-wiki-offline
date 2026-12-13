@@ -33,6 +33,7 @@ $CLI  = "$WIKI\tools\wiki_client.py"
 & $PY $CLI context "1girl, twintails" --max 3000   # 生成 LLM 上下文
 & $PY $CLI search "blue eyes" --limit 5   # 搜索
 & $PY $CLI batch 1girl solo blue_eyes     # 批量查
+& $PY $CLI concept "Fate/Apocrypha 少年 femboy 角色" --category character
 ```
 
 `analyze` / `check` 支持 `(tag:1.2)`、`{tag}`、`[tag]`、`<lora:...>` 语法；`<...>` 会被标为 control，不查 wiki。
@@ -45,6 +46,19 @@ $CLI  = "$WIKI\tools\wiki_client.py"
 1. `resolve "<词>"`（中文、日文、别名都行）。
 2. 命中 → 输出规范名、别名、wiki 摘要；需要细节再 `wiki <name> --format text`。
 3. 未命中 → 用返回的 `suggestions` 给出候选，不要猜。
+
+### A2. 概念检索（用户只给描述，不知道 tag 名）
+
+例：「Fate/Apocrypha 里的少年 femboy 角色」→ 应找到 `astolfo_(fate)`。
+
+1. `concept "<用户原话>" --category character`（找角色时务必带 `--category character`）。
+2. 看返回的 `hard` / `soft` / `stages`：
+   - `strict`：字面词和同义词都命中，最可信，直接用 top 结果；
+   - `hard`：只命中字面词，较可信；
+   - `soft`：只命中同义词，噪声大，**每个候选都要 `wiki` 核对**。
+3. 对 top 3 候选 `wiki <title>` 看摘要，确认作品、属性、外观与用户描述一致。
+4. 确认后 `check`，命中的 tag 才能写进最终提示词。
+5. 返回空时：拆小概念（先 `search fate` 找作品，再在该作品角色里找），或让用户补作品名/外观词。
 
 ### B. 扩写（给一个短提示词，要求更丰富）
 1. `analyze "<原串>" --related` 拿到每个 tag 的摘要和相关标签。
@@ -111,7 +125,8 @@ wiki 已收录 Danbooru 官方 tag 分类，写提示词时按分类处理：
 
 ## 4. 质量规则（必须遵守）
 
-- **不编造**：最终 tag 必须 `check` 命中；unknown 用 `suggestions` 替换。
+- **不编造**：最终 tag 必须 `check` 命中；`concept` / `search` / `related` 返回的只是候选，
+  必须再 `check` 或 `wiki` 核对；unknown 用 `suggestions` 替换。
 - **不冲突**：`solo` 与 `2girls/1boy` 互斥；`nude` 与 `fully_clothed` 互斥；`day` 与 `night` 互斥；`looking_at_viewer` 与 `from_behind` 通常冲突。
 - **不重复**：`long_hair` 与 `very_long_hair`、`blue_eyes` 与 `light_blue_eyes` 只留一个更精确的。
 - **权重克制**：`(tag:1.2)` 只给 1–3 个核心特征；`(tag:1.4+)` 容易炸图。

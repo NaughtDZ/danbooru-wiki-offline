@@ -10,6 +10,7 @@ OpenAPI:    http://127.0.0.1:8765/api/v1/openapi.json
 import argparse
 import json
 import html
+import math
 import os
 import re
 import socket
@@ -39,6 +40,53 @@ QUALITY_TAGS = {
     "great_quality", "amazing_quality", "ultra_quality", "high_quality", "bad_quality",
     "wallpaper", "official_art", "game_cg", "promotional_art", "illustration",
     "screenshot", "scan", "upscaled", "ai-generated", "ai_assisted",
+}
+
+# Chinese/English concept -> Danbooru tag synonyms used by /api/v1/concept.
+CONCEPT_SYNONYMS = {
+    "伪娘": ["trap", "otokonoko", "femboy", "crossdressing"],
+    "男娘": ["femboy", "trap", "otokonoko"],
+    "女装": ["crossdressing", "crossdress"],
+    "少年": ["shota", "boy", "young_male", "male"],
+    "正太": ["shota", "boy"],
+    "少女": ["girl", "young_girl", "female"],
+    "萝莉": ["loli", "little_girl"],
+    "大叔": ["old_man", "mature_male"],
+    "兽耳": ["animal_ears", "kemonomimi"],
+    "白发": ["white_hair", "silver_hair"],
+    "银发": ["silver_hair", "white_hair"],
+    "黑发": ["black_hair"],
+    "金发": ["blonde_hair", "blond_hair"],
+    "红发": ["red_hair"],
+    "蓝发": ["blue_hair"],
+    "粉发": ["pink_hair"],
+    "蓝眼": ["blue_eyes"],
+    "红眼": ["red_eyes"],
+    "绿眼": ["green_eyes"],
+    "金眼": ["yellow_eyes", "golden_eyes"],
+    "眼镜": ["glasses"],
+    "泳装": ["swimsuit", "bikini"],
+    "校服": ["school_uniform", "serafuku"],
+    "女仆": ["maid", "maid_uniform"],
+    "和服": ["kimono", "japanese_clothes"],
+    "天使": ["angel", "angel_wings"],
+    "恶魔": ["demon", "demon_girl"],
+    "龙": ["dragon"],
+    "猫耳": ["cat_ears", "nekomimi"],
+    "猫娘": ["catgirl", "cat_ears", "cat_tail"],
+    "机器人": ["robot", "android", "mecha"],
+    "赛博": ["cyberpunk", "cybernetic"],
+    "魔法": ["magic", "magic_user"],
+    "剑": ["sword", "holding_sword"],
+    "femboy": ["trap", "otokonoko", "crossdressing"],
+    "trap": ["otokonoko", "femboy"],
+    "shota": ["boy", "young_male"],
+    "loli": ["little_girl"],
+}
+
+CONCEPT_STOP = {
+    "中的", "角色", "人物", "图片", "画面", "一个", "那种", "这种", "风格", "类型",
+    "的", "了", "和", "与", "或", "是", "在", "有", "个", "位", "名",
 }
 
 
@@ -248,6 +296,38 @@ def parse_prompt(text):
     return items
 
 
+def concept_terms(query):
+    """Split a natural-language concept into hard (literal) and soft (synonym) terms."""
+    tokens = re.findall(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]+", query or "")
+    hard, soft = [], []
+    for token in tokens:
+        if token.isascii():
+            hard.append(token.lower())
+            continue
+        if token in CONCEPT_STOP:
+            continue
+        for cn, syns in CONCEPT_SYNONYMS.items():
+            if not cn.isascii() and cn in token:
+                soft.extend(syns)
+    hard = list(dict.fromkeys(hard))
+    soft = [s for s in dict.fromkeys(soft) if s not in hard]
+    return hard, soft
+
+
+def concept_stages(hard, soft):
+    """Query stages from strict to loose."""
+    stages = []
+    fts_hard = " AND ".join('"%s"*' % t for t in hard)
+    fts_soft = " OR ".join('"%s"*' % t for t in soft)
+    if hard and soft:
+        stages.append(("strict", fts_hard + " AND (" + fts_soft + ")"))
+    if hard:
+        stages.append(("hard", fts_hard))
+    if soft:
+        stages.append(("soft", fts_soft))
+    return stages
+
+
 # --------------------------------------------------------------------------
 # DB helpers
 # --------------------------------------------------------------------------
@@ -286,6 +366,18 @@ def category_payload(row):
         "post_count": post_count or 0,
         "is_quality": (row["title"] or "").lower() in QUALITY_TAGS,
     }
+
+
+def category_from_arg(value):
+    value = (value or "").strip().lower()
+    if not value:
+        return None
+    if value.isdigit():
+        return int(value)
+    cid = CATEGORY_IDS.get(value)
+    if cid is None:
+        raise ValueError("category must be general/artist/copyright/character/meta or 0/1/3/4/5")
+    return cid
 
 
 def lookup(conn, name):
@@ -520,6 +612,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.api_stats()
             if path == "/api/v1/categories":
                 return self.api_categories()
+            if path == "/api/v1/concept":
+                return self.api_concept(qs)
             if path == "/api/v1/openapi.json":
                 return self.send_json(openapi_spec(self.base_url()))
             if path == "/api/v1/wiki/batch" and self.command == "POST":
@@ -629,6 +723,91 @@ class Handler(SimpleHTTPRequestHandler):
                 "ids": {name: cid for cid, name in CATEGORY_NAMES.items()},
                 "quality_tags": sorted(QUALITY_TAGS),
                 "note": "category follows Danbooru: 0=general, 1=artist, 3=copyright, 4=character, 5=meta; quality tags are a subset of general.",
+            }
+        )
+
+    def concept_query(self, conn, fts, limit, category):
+        where = "pages_fts MATCH ?"
+        params = [fts]
+        if category is not None:
+            where += " AND p.category = ?"
+            params.append(category)
+        params.append(limit)
+        return conn.execute(
+            "SELECT p.id,p.title,p.aliases,p.category,p.post_count,bm25(pages_fts) AS r,"
+            " snippet(pages_fts,-1,'«','»','…',18) AS snip"
+            " FROM pages_fts JOIN pages p ON p.id=pages_fts.rowid"
+            " WHERE " + where + " ORDER BY rank LIMIT ?",
+            tuple(params),
+        ).fetchall()
+
+    def api_concept(self, qs):
+        query = self.arg(qs, "q").strip()
+        if not query:
+            raise ValueError("missing q (the concept to search for, e.g. 'Fate/Apocrypha 少年 femboy 角色')")
+        limit = max(1, min(int(self.arg(qs, "limit", "10") or 10), 50))
+        category = category_from_arg(self.arg(qs, "category"))
+        hard, soft = concept_terms(query)
+        if not hard and not soft:
+            self.send_json(
+                {
+                    "query": query,
+                    "hard": [],
+                    "soft": [],
+                    "count": 0,
+                    "results": [],
+                    "hint": "没有可检索的词；补充作品名/属性词，或换用 /search",
+                }
+            )
+            return
+        conn = open_db()
+        try:
+            rows = []
+            used = []
+            for stage, fts in concept_stages(hard, soft):
+                rows = self.concept_query(conn, fts, limit * 3, category)
+                used.append(stage)
+                if rows:
+                    break
+        finally:
+            conn.close()
+
+        scored = []
+        for r in rows:
+            score = -r["r"]
+            if r["category"] == 4:
+                score += 3
+            elif r["category"] == 3:
+                score += 1
+            score += math.log10((r["post_count"] or 0) + 1) * 4
+            title = (r["title"] or "").lower()
+            if any(t in title for t in hard):
+                score += 2
+            scored.append((score, r))
+        scored.sort(key=lambda x: x[0], reverse=True)
+
+        results = []
+        for score, r in scored[:limit]:
+            results.append(
+                {
+                    "id": r["id"],
+                    "title": r["title"],
+                    "aliases": (r["aliases"] or "").split("\n")[:8],
+                    "category": CATEGORY_NAMES.get(r["category"], "unknown"),
+                    "category_id": r["category"],
+                    "post_count": r["post_count"],
+                    "score": round(score, 2),
+                    "snippet": r["snip"] or "",
+                }
+            )
+        self.send_json(
+            {
+                "query": query,
+                "hard": hard,
+                "soft": soft,
+                "stages": used,
+                "count": len(results),
+                "results": results,
             }
         )
 
@@ -1065,6 +1244,20 @@ def openapi_spec(base_url):
                         {"name": "category", "in": "query", "description": "general|artist|copyright|character|meta or 0/1/3/4/5", "schema": {"type": "string"}},
                     ],
                     "responses": {"200": {"description": "Search results", "content": {"application/json": {"schema": ref("SearchResponse")}}}},
+                }
+            },
+            "/api/v1/concept": {
+                "get": {
+                    "summary": "Natural-language concept -> candidate tags (synonym expansion + FTS)",
+                    "parameters": [
+                        {"name": "q", "in": "query", "required": True,
+                         "description": "e.g. 'Fate/Apocrypha 少年 femboy 角色'",
+                         "schema": {"type": "string"}},
+                        {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 10, "maximum": 50}},
+                        {"name": "category", "in": "query", "description": "general|artist|copyright|character|meta",
+                         "schema": {"type": "string"}},
+                    ],
+                    "responses": {"200": {"description": "Candidate tags with hard/soft terms and snippet"}},
                 }
             },
             "/api/v1/wiki/{title}": {

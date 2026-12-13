@@ -21,6 +21,8 @@
 - **词条页**：别名点选、自动目录、正文提及的相关标签、上一篇 / 下一篇、在线对照链接
 - **标签分类**：每条词条带 Danbooru 官方分类（general / artist / copyright / character / meta）与
   `is_quality` 质量标记、`post_count`，搜索、API、Skill 都可用
+- **概念检索**：`/api/v1/concept` 把「作品 + 属性 + 角色类型」的自然语言描述拆成字面词和同义词，
+  用 FTS 组合检索并按分类/热度排序（如「Fate/Apocrypha 少年 femboy 角色」→ `astolfo_(fate)`）
 - **入口**：按首字母浏览、最近更新、随机词条（`R` 键）、91 篇帮助文档
 - 深色 / 浅色主题、移动端适配
 
@@ -117,6 +119,7 @@ Windows 双击 **`启动离线Wiki.bat`**（脚本会优先使用 `.venv\Scripts
 | GET | `/api/v1/categories` | 分类统计 + 质量标签列表 |
 | GET | `/api/v1/wiki/{title}` | 取词条（标题 / 别名 / 数字 id），`?format=text` 直接拿纯文本 |
 | GET | `/api/v1/search?q=` | 标题 / 别名 / 全文搜索 |
+| GET | `/api/v1/concept?q=` | 自然语言概念 → 候选 tag（同义词扩展 + 分类过滤） |
 | GET | `/api/v1/resolve?name=` | 别名 / 拼写 → 规范 tag，找不到给相似建议 |
 | GET | `/api/v1/related/{title}` | 词条正文提到的相关标签 |
 | POST | `/api/v1/wiki/batch` | 一次取最多 50 个词条 |

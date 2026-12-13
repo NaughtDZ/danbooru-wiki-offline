@@ -183,6 +183,25 @@ def cmd_context(args):
     print(data["context"])
 
 
+def cmd_concept(args):
+    q = urllib.parse.quote(args.query)
+    path = f"/concept?q={q}&limit={args.limit}"
+    if args.category:
+        path += "&category=" + urllib.parse.quote(args.category)
+    data = get_json(path)
+    if args.json:
+        print_json(data)
+        return
+    print(f"概念检索: {data['query']}")
+    print(f"  hard: {', '.join(data.get('hard', [])) or '-'}")
+    print(f"  soft: {', '.join(data.get('soft', [])) or '-'}")
+    print(f"  stage: {', '.join(data.get('stages', [])) or '-'}\n")
+    for i, r in enumerate(data.get("results", []), 1):
+        print(f"{i}. {r['title']}  ({r['category']}, {r['post_count']} posts, score {r['score']})")
+        if r.get("snippet"):
+            print("   " + r["snippet"][:160].replace("«", "[").replace("»", "]"))
+
+
 def cmd_batch(args):
     data = post_json("/wiki/batch", {"titles": args.titles, "include": "summary,aliases,related"})
     if args.json:
@@ -246,6 +265,13 @@ def main():
     p.add_argument("--max", type=int, default=4000)
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_context)
+
+    p = sub.add_parser("concept", help="自然语言概念 -> 候选 tag")
+    p.add_argument("query")
+    p.add_argument("--limit", type=int, default=10)
+    p.add_argument("--category", default="")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_concept)
 
     p = sub.add_parser("batch", help="批量查词条")
     p.add_argument("titles", nargs="+")

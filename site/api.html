@@ -66,6 +66,7 @@
     <a class="mono" href="#stats">GET /stats</a>
     <a class="mono" href="#categories">GET /categories</a>
     <a class="mono" href="#search">GET /search</a>
+    <a class="mono" href="#concept">GET /concept</a>
     <a class="mono" href="#wiki">GET /wiki/{title}</a>
     <a class="mono" href="#resolve">GET /resolve</a>
     <a class="mono" href="#related">GET /related/{title}</a>
@@ -218,6 +219,43 @@ print(call("/prompt/check", {"tags": ["1girl", "blie_eyes"]}))</pre>
     {"id": 9820, "title": "short_twintails", "aliases": ["短双马尾"], "snippet": "", "match": "title"}
   ]
 }</pre>
+      </div>
+
+      <div class="ep" id="concept">
+        <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/v1/concept</span></div>
+        <p class="ep-title">自然语言概念 → 候选 tag。把作品名、属性、角色类型混着写，
+          服务会拆成 hard（字面词）和 soft（同义词扩展）两组，再用 FTS 组合检索，按分类和热度排序。
+          适合「Fate/Apocrypha 里的少年 femboy 角色」这种不知道 tag 名的查询。</p>
+        <h4>参数</h4>
+        <table>
+          <tr><th>参数</th><th>说明</th></tr>
+          <tr><td><code>q</code></td><td>必填，自然语言概念（中英混写也行）</td></tr>
+          <tr><td><code>limit</code></td><td>1–50，默认 10</td></tr>
+          <tr><td><code>category</code></td><td>可选，<code>character</code> / <code>copyright</code> / …，只返回该分类</td></tr>
+        </table>
+        <h4>示例</h4>
+        <pre class="code"><button class="copy">复制</button>curl "http://127.0.0.1:8765/api/v1/concept?q=Fate/Apocrypha%20少年%20femboy%20角色&amp;category=character"
+
+{
+  "query": "Fate/Apocrypha 少年 femboy 角色",
+  "hard": ["fate", "apocrypha", "femboy"],
+  "soft": ["shota", "boy", "young_male", "male"],
+  "stages": ["strict"],
+  "count": 1,
+  "results": [
+    {
+      "title": "astolfo_(fate)",
+      "category": "character",
+      "post_count": 7451,
+      "score": 34.2,
+      "snippet": "…Rider of \"Black\"… [[Fate/Apocrypha]]… [femboy]…"
+    }
+  ]
+}</pre>
+        <p style="color:var(--text-faint);font-size:13px;margin-top:10px">
+          <code>stages</code> 表示命中的检索阶段：<code>strict</code>（字面 + 同义词都命中）、
+          <code>hard</code>（只命中字面词）、<code>soft</code>（只命中同义词）。strict 命中时不会再混入噪声结果。
+        </p>
       </div>
 
       <div class="ep" id="wiki">
