@@ -40,7 +40,7 @@ cd danbooru-wiki-offline
 | 文件 | 大小 | 内容 |
 |---|---|---|
 | `danbooru-wiki-data-core.zip` | 45 MB | 标题/别名索引 + 全部词条正文，标题搜索与浏览完整可用 |
-| `danbooru-wiki-data-full.zip` | 180 MB | 额外含 SQLite FTS5 全文索引，支持正文搜索 |
+| `danbooru-wiki-data-full.zip` | 195 MB | 额外含 SQLite FTS5 全文索引 + API 查询表，支持正文搜索和 HTTP API |
 
 解压后把 `data/` 目录放到 `site/data/`，即：
 
@@ -116,6 +116,9 @@ curl -X POST http://127.0.0.1:8765/api/v1/prompt/context \
 ```
 
 所有端点无鉴权、仅监听 `127.0.0.1`、开放 CORS。
+
+> API 依赖 `site/data/wiki.db`，请使用 **full 数据包**（或自行 `python tools/build.py`）；
+> core 包只有静态浏览所需的索引和正文分片。
 
 ## 目录结构
 
