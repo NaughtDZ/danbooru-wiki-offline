@@ -134,6 +134,24 @@ curl -X POST http://127.0.0.1:8765/api/v1/prompt/context \
 > API 依赖 `site/data/wiki.db`，请使用 **full 数据包**（或自行 `python tools/build.py`）；
 > core 包只有静态浏览所需的索引和正文分片。
 
+## 配套 Skill（给 Agent 用）
+
+`skill/SKILL.md` 是一个可复用的 Agent Skill（本机 DSH 中已注册为 `danbooru-wiki-prompt`），
+教 agent 用本 Wiki 完成：**查询标签、扩写、优化改写、按要求扩写、自由发挥写提示词**。
+
+配套零依赖 CLI（只用标准库）：
+
+```powershell
+$PY = ".venv\Scripts\python.exe"
+& $PY tools\wiki_client.py health
+& $PY tools\wiki_client.py analyze "1girl, solo, twin_tail" --related
+& $PY tools\wiki_client.py context "1girl, twintails" --max 2000
+& $PY tools\wiki_client.py check "1girl, blie_eyes"
+```
+
+核心流程：`analyze` 找规范名 → `resolve` 补全未知/拼写 → `wiki` 读依据 →
+`context` 组装 LLM 上下文 → `check` 终检。
+
 ## 目录结构
 
 ```
@@ -143,7 +161,9 @@ danbooru-wiki-offline/
 ├─ tools/
 │  ├─ download_dataset.py    # 从 HuggingFace 下载快照
 │  ├─ fetch_incremental.py   # 从 Danbooru API 增量抓取
-│  └─ build.py               # 生成分片 + 索引 + FTS5 数据库
+│  ├─ build.py               # 生成分片 + 索引 + FTS5 数据库
+│  └─ wiki_client.py         # 查询 API 的命令行客户端
+├─ skill/SKILL.md            # 配套 Agent Skill（提示词查询/扩写/改写）
 ├─ site/
 │  ├─ index.html
 │  ├─ api.html           # HTTP API 文档
