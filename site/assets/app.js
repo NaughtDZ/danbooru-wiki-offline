@@ -174,6 +174,8 @@
       var size = parseInt(query.get("size") || localStorage.getItem("dbw-page-size") || "50", 10) || 50;
       input.value = q;
       renderSearch(q, semantic, page, size);
+    } else if (parts[0] === "attr" && parts[1]) {
+      renderAttr(decodeURIComponent(parts.slice(1).join("/")), query);
     } else if (parts[0] === "help") {
       renderHelp();
     } else if (parts[0] === "recent") {
@@ -395,6 +397,86 @@
     });
   }
 
+  function renderAttr(tagIn, query) {
+    var tag = String(tagIn || "").trim().toLowerCase();
+    if (!tag) { renderNotFound("缺少 tag"); return; }
+    var sort = query.get("sort") || "lift";
+    var page = Math.max(1, parseInt(query.get("page") || "1", 10) || 1);
+    var size = parseInt(query.get("size") || localStorage.getItem("dbw-page-size") || "50", 10) || 50;
+    var offset = (page - 1) * size;
+    document.title = tag + " · 角色反查 · Danbooru Wiki";
+    app.innerHTML =
+      '<div class="crumb"><a href="#/">首页</a><span>/</span><a href="#/search?q=' +
+        encodeURIComponent(tag) + '">' + esc(tag) + '</a><span>/</span>角色</div>' +
+      '<div class="page-head"><h1>' + esc(tag) + '</h1><span class="sub" id="attrSub">查询中…</span></div>' +
+      '<div class="attr-toolbar"><span>排序：</span>' +
+        ["lift", "ratio", "posts"].map(function (s) {
+          return '<a class="btn' + (s === sort ? " on" : "") + '" href="#/attr/' +
+            encodeURIComponent(tag) + "?sort=" + s + "&size=" + size + '">' +
+            ({ lift: "典型度 lift", ratio: "浓度 ratio", posts: "热度 posts" })[s] + "</a>";
+        }).join("") +
+      '</div><div id="attrResults"></div><div id="pager"></div>';
+    fetch("/api/v1/role/by-attr?tag=" + encodeURIComponent(tag) + "&sort=" + encodeURIComponent(sort) +
+          "&limit=" + size + "&offset=" + offset)
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        var el = document.getElementById("attrResults");
+        var sub = document.getElementById("attrSub");
+        if (!d.ok) {
+          el.innerHTML = '<div class="empty-state">' + esc(d.error || "没有角色数据") +
+            '<br><a href="#/search?q=' + encodeURIComponent(tag) + '">去搜索这个词条</a></div>';
+          return;
+        }
+        if (sub) sub.textContent = "共 " + num(d.total) + " 个角色";
+        if (!d.roles.length) {
+          el.innerHTML = '<div class="empty-state">没有角色带这个 tag。</div>';
+          return;
+        }
+        el.innerHTML = '<div class="result-list">' + d.roles.map(function (r) {
+          var href = r.wiki_id ? "#/p/" + r.wiki_id : "#/search?q=" + encodeURIComponent(r.tag);
+          return '<a class="result" href="' + href + '">' +
+            '<span class="r-title">' + esc(r.tag) + "</span>" +
+            '<span class="r-meta">ratio ' + r.ratio + " · lift " + r.lift + " · " + num(r.posts) + " 帖</span></a>";
+        }).join("") + "</div>";
+        renderAttrPager(tag, sort, d.total || d.roles.length, page, size);
+      })
+      .catch(function (e) {
+        var el = document.getElementById("attrResults");
+        if (el) el.innerHTML = '<div class="empty-state">反查失败：' + esc(e.message) + "</div>";
+      });
+  }
+
+  function renderAttrPager(tag, sort, total, page, size) {
+    var el = document.getElementById("pager");
+    if (!el) return;
+    var pages = Math.max(1, Math.ceil(total / size));
+    if (pages <= 1) { el.innerHTML = ""; return; }
+    function link(p) {
+      return "#/attr/" + encodeURIComponent(tag) + "?sort=" + sort + "&page=" + p + "&size=" + size;
+    }
+    el.innerHTML = '<div class="pager">' +
+      (page > 1 ? '<a class="btn" href="' + link(page - 1) + '">← 上一页</a>' : '<span class="btn disabled">← 上一页</span>') +
+      '<span class="pager-info">第 ' + page + " / " + pages + " 页 · 共 " + num(total) + " 条</span>" +
+      (page < pages ? '<a class="btn" href="' + link(page + 1) + '">下一页 →</a>' : '<span class="btn disabled">下一页 →</span>') +
+      "</div>";
+  }
+
+  function loadRolePanel(title) {
+    var el = document.getElementById("rolePanel");
+    if (!el) return;
+    fetch("/api/v1/role?tag=" + encodeURIComponent(title.toLowerCase()) + "&limit=80")
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d.ok || !d.attrs || !d.attrs.length) { el.innerHTML = ""; return; }
+        el.innerHTML = '<h3>角色属性 <span class="hint">ratio 越高越典型，点击反查同 tag 角色</span></h3>' +
+          '<div class="attr-chips">' + d.attrs.map(function (a) {
+            return '<a class="attr-chip" href="#/attr/' + encodeURIComponent(a.tag) + '">' +
+              esc(a.tag) + '<span class="ratio">' + a.ratio.toFixed(2) + "</span></a>";
+          }).join("") + "</div>";
+      })
+      .catch(function () { el.innerHTML = ""; });
+  }
+
   function runSemantic(query, opts) {
     opts = opts || {};
     var el = document.getElementById("semanticResults");
@@ -522,11 +604,12 @@
             "</div>" +
             aliasHtml +
           "</div>" +
+          '<div class="role-panel" id="rolePanel"></div>' +
           '<div class="wiki-body" id="wikiBody">' + (html || '<p class="empty-state">这个词条还没有正文。</p>') + "</div>" +
           (related.length ? '<div class="related"><h3>文中提及</h3><div class="tag-cloud">' + related.map(function (t) {
             var p = state.posByTitle.get(t.toLowerCase());
             return p != null
-              ? '<a class="tag alt" href="#/p/' + state.index[p][0] + '">' + esc(t) + "</a>"
+              ? '<a class="tag alt" href="#/attr/' + encodeURIComponent(t) + '" title="查看所有带此 tag 的角色">' + esc(t) + "</a>"
               : '<span class="tag alt" style="opacity:.45">' + esc(t) + "</span>";
           }).join("") + "</div></div>" : "") +
           '<div class="wiki-foot">' +
@@ -559,6 +642,7 @@
         });
       });
     }
+    if (category === 4) loadRolePanel(title);
     document.getElementById("copyTitle").addEventListener("click", function () {
       var text = title;
       if (navigator.clipboard) navigator.clipboard.writeText(text).then(function () { toast("已复制：" + text); });

@@ -577,3 +577,25 @@ mark { background: color-mix(in srgb, var(--mark) 22%, transparent); color: var(
   color: var(--text);
   font-size: 13px;
 }
+
+.role-panel { margin: 20px 0 12px; }
+.role-panel h3 { font-size: 15px; margin: 0 0 8px; }
+.role-panel .hint { color: var(--text-faint); font-size: 12px; font-weight: normal; margin-left: 6px; }
+.attr-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.attr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text);
+  font-size: 12px;
+  text-decoration: none;
+}
+.attr-chip:hover { border-color: var(--accent); text-decoration: none; }
+.attr-chip .ratio { color: var(--text-faint); font-family: var(--mono); font-size: 10.5px; }
+.attr-toolbar { display: flex; align-items: center; gap: 8px; margin: 6px 0 14px; color: var(--text-dim); font-size: 13px; }
+.attr-toolbar .btn { font-size: 12px; padding: 5px 10px; }
+.attr-toolbar .btn.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
