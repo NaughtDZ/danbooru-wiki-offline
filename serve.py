@@ -877,7 +877,9 @@ class Handler(SimpleHTTPRequestHandler):
             raise ValueError("missing q")
         limit = max(1, min(int(self.arg(qs, "limit", "10") or 10), 50))
         category = category_from_arg(self.arg(qs, "category"))
-        self.send_json(self.need_embed().semantic_search(query, limit, category))
+        rerank_raw = self.arg(qs, "rerank").strip().lower()
+        rerank = None if not rerank_raw else rerank_raw in ("1", "true", "yes", "on")
+        self.send_json(self.need_embed().semantic_search(query, limit, category, rerank))
 
     def api_search(self, qs):
         query = self.arg(qs, "q").strip()

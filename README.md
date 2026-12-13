@@ -118,18 +118,16 @@ uv pip install --python .venv\\Scripts\\python.exe numpy
 - 向量文件 `site/data/embeddings.npy` / `embeddings_ids.npy` / `embeddings_meta.json`
 - 中断后再次点「开始向量化」会从上次进度继续
 - 全量 29 万条会很久；默认只索引 character + copyright
+- 「重排（可选）」：向量召回前 N 条后，调 Cohere / Jina 风格的 `POST /rerank`
+  （`{model, query, documents, top_n}`）重排；LM Studio 若没有该端点会提示不可用并回退到向量排序
 
-### 主页搜索的语义开关（pending）
+### 主页搜索的语义开关
 
-主页搜索默认保持字面 + FTS。`pending/` 里是一版待应用的前端改动：
-搜索框旁加「语义」开关（**只在按 Enter 时**调用 embedding），以及字面/FTS 都无结果时的语义 fallback。
-等向量索引构建完成后执行：
+搜索框右侧有「语义」按钮，状态存在浏览器 `localStorage`（`dbw-semantic`）：
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\pending\apply.ps1
-```
-
-浏览器 `Ctrl+F5` 生效；只改静态文件，不需要重启 `serve.py`。
+- 开启后**只有按 Enter** 才调用 embedding，输入过程仍然只做本地建议
+- 字面结果和 FTS 都为空时，自动补一次语义结果（无结果 fallback）
+- 没建向量索引时 fallback 静默跳过；显式语义模式会提示去 `/embed.html`
 
 ## 常用操作
 

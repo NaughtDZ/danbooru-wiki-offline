@@ -14,6 +14,7 @@
   .row { display: grid; grid-template-columns: 150px 1fr; gap: 10px; align-items: center; margin-bottom: 10px; }
   .row label { color: var(--text-dim); font-size: 13px; }
   .row input, .row select { width: 100%; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg-soft); color: var(--text); font-size: 13px; outline: none; }
+  .row input[type=checkbox] { width: auto; }
   .row input:focus { border-color: var(--accent); }
   .hint { color: var(--text-faint); font-size: 12px; margin: -4px 0 12px 160px; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
@@ -82,6 +83,20 @@
   </div>
 
   <div class="panel">
+    <h2>重排（可选）</h2>
+    <div class="row"><label>启用重排</label><input id="rerankEnabled" type="checkbox"></div>
+    <div class="row"><label>Rerank Base URL</label><input id="rerankBaseUrl" placeholder="留空复用上面的 Base URL"></div>
+    <div class="row"><label>Rerank 模型</label><input id="rerankModel" placeholder="qwen3-reranker-0.6b"></div>
+    <div class="row"><label>Rerank 路径</label><input id="rerankPath" placeholder="/rerank"></div>
+    <div class="row"><label>候选数</label><input id="rerankTopN" type="number" min="5" max="200" value="50"></div>
+    <div class="hint">
+      语义召回前 N 条后用 rerank 重排。端点需兼容 Cohere / Jina 的 <code>POST /rerank</code>
+      （请求 <code>{model, query, documents, top_n}</code>）。LM Studio 若没有该端点会提示不可用，
+      语义结果自动回退到向量排序。
+    </div>
+  </div>
+
+  <div class="panel">
     <h2>构建</h2>
     <div class="status" id="statusLine">
       <span>状态 <b id="stState">-</b></span>
@@ -146,6 +161,11 @@
       $("batchSize").value = c.batch_size || 32;
       $("scope").value = c.scope || "character,copyright";
       $("maxChars").value = c.max_chars || 400;
+      $("rerankEnabled").checked = !!c.rerank_enabled;
+      $("rerankBaseUrl").value = c.rerank_base_url || "";
+      $("rerankModel").value = c.rerank_model || "";
+      $("rerankPath").value = c.rerank_path || "/rerank";
+      $("rerankTopN").value = c.rerank_top_n || 50;
     }).catch(function (e) { $("configMsg").textContent = e.message; });
   }
 
@@ -155,7 +175,12 @@
       model: $("model").value.trim(),
       batch_size: Number($("batchSize").value || 32),
       scope: $("scope").value,
-      max_chars: Number($("maxChars").value || 400)
+      max_chars: Number($("maxChars").value || 400),
+      rerank_enabled: $("rerankEnabled").checked,
+      rerank_base_url: $("rerankBaseUrl").value.trim(),
+      rerank_model: $("rerankModel").value.trim(),
+      rerank_path: $("rerankPath").value.trim() || "/rerank",
+      rerank_top_n: Number($("rerankTopN").value || 50)
     };
     if ($("apiKey").value) body.api_key = $("apiKey").value;
     api("/api/v1/embed/config", { method: "POST", body: body }).then(function () {
@@ -235,7 +260,9 @@
     if (!q) return;
     $("searchMsg").textContent = "搜索中…";
     $("results").innerHTML = "";
-    api("/api/v1/semantic?q=" + encodeURIComponent(q) + "&limit=10").then(function (d) {
+    var url = "/api/v1/semantic?q=" + encodeURIComponent(q) + "&limit=10";
+    if ($("rerankEnabled").checked) url += "&rerank=1";
+    api(url).then(function (d) {
       $("searchMsg").textContent = "";
       if (!d.results.length) { $("searchMsg").textContent = "没有结果（索引是否已构建？）"; return; }
       $("results").innerHTML = d.results.map(function (r) {
@@ -243,6 +270,12 @@
           '<span class="cat cat-' + catName(r.category) + '">' + catName(r.category) + "</span>" +
           '<span class="score">' + r.score + "</span></a>";
       }).join("");
+      var rr = d.rerank || {};
+      if (rr.applied) {
+        $("searchMsg").innerHTML = '<span class="ok">已重排：' + (rr.model || "") + "</span>";
+      } else if (rr.error) {
+        $("searchMsg").innerHTML = '<span class="err">重排不可用：' + rr.error + "</span>";
+      }
     }).catch(function (e) { $("searchMsg").textContent = e.message; });
   }
 

@@ -25,6 +25,8 @@
   var suggest = document.getElementById("suggest");
   var toastEl = document.getElementById("toast");
   var toastTimer = null;
+  var semToggle = document.getElementById("semToggle");
+  var semMode = localStorage.getItem("dbw-semantic") === "1";
 
   /* ---------------------------------------------------------------- utils */
 
@@ -167,8 +169,9 @@
       renderPageByTitle(decodeURIComponent(parts.slice(1).join("/")));
     } else if (parts[0] === "search") {
       var q = query.get("q") || "";
+      var semantic = query.get("semantic") === "1";
       input.value = q;
-      renderSearch(q);
+      renderSearch(q, semantic);
     } else if (parts[0] === "help") {
       renderHelp();
     } else if (parts[0] === "recent") {
@@ -285,7 +288,7 @@
     });
   }
 
-  var searchFts = debounce(function (query, token) {
+  var searchFts = debounce(function (query, token, localCount) {
     if (state.fts === false) return;
     fetch("/api/search?q=" + encodeURIComponent(query) + "&limit=40")
       .then(function (r) { return r.json(); })
@@ -300,6 +303,7 @@
         if (!results.length) {
           el.innerHTML = '<h2 class="section-title">全文命中 <span class="count-pill">0</span></h2>' +
             '<div class="empty-state">正文中没有匹配内容。</div>';
+          if (!localCount) runSemantic(query, { reason: "fallback" });
           return;
         }
         el.innerHTML = '<h2 class="section-title">全文命中 <span class="count-pill">' + results.length + "</span></h2>" +
@@ -316,13 +320,21 @@
       });
   }, 220);
 
-  function renderSearch(query) {
+  function renderSearch(query, semantic) {
     var q = (query || "").trim();
     document.title = q ? q + " · 搜索 · Danbooru Wiki" : "搜索 · Danbooru Wiki";
     if (!q) {
       app.innerHTML = '<div class="hero"><h1>搜索</h1><p>输入标签名、角色名、画师名或任何关键词。' +
-        "支持中文与日文别名。</p></div>";
+        "支持中文与日文别名。开启「语义」后按回车会走向量检索。</p></div>";
       input.focus();
+      return;
+    }
+    if (semantic) {
+      app.innerHTML =
+        '<div class="crumb"><a href="#/">首页</a><span>/</span><a href="#/search?q=' + encodeURIComponent(q) + '">搜索</a></div>' +
+        '<div class="page-head"><h1>' + esc(q) + '</h1><span class="sub">语义搜索</span></div>' +
+        '<div id="semanticResults"></div>';
+      runSemantic(q, { reason: "explicit" });
       return;
     }
     var local = searchLocal(q, 80);
@@ -342,8 +354,52 @@
               "</a>";
           }).join("") + "</div>"
         : '<div class="empty-state">试试全文搜索，或检查拼写（Danbooru 标签通常使用下划线）。</div>') +
-      '<div id="ftsResults"></div>';
-    searchFts(q, q);
+      '<div id="ftsResults"></div><div id="semanticResults"></div>';
+    searchFts(q, q, local.length);
+  }
+
+  function runSemantic(query, opts) {
+    opts = opts || {};
+    var el = document.getElementById("semanticResults");
+    if (!el) return;
+    var heading = opts.reason === "fallback" ? "字面没有结果，以下是语义结果" : "语义搜索结果";
+    el.innerHTML = '<h2 class="section-title">' + heading + ' <span class="count-pill">…</span></h2>';
+    fetch("/api/v1/embed/status")
+      .then(function (r) { return r.json(); })
+      .then(function (s) {
+        if (!s.has_index) {
+          if (opts.reason === "fallback") return null;
+          throw new Error("还没有构建向量索引");
+        }
+        return fetch("/api/v1/semantic?q=" + encodeURIComponent(query) + "&limit=30")
+          .then(function (r) {
+            return r.json().then(function (d) {
+              if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+              return d;
+            });
+          });
+      })
+      .then(function (data) {
+        if (!data) { el.innerHTML = ""; return; }
+        var results = data.results || [];
+        if (!results.length) {
+          el.innerHTML = '<h2 class="section-title">' + heading +
+            ' <span class="count-pill">0</span></h2><div class="empty-state">没有语义匹配。</div>';
+          return;
+        }
+        el.innerHTML = '<h2 class="section-title">' + heading +
+          ' <span class="count-pill">' + results.length + "</span></h2>" +
+          '<div class="result-list">' + results.map(function (r) {
+            return '<a class="result" href="#/p/' + r.id + '">' +
+              '<span class="r-title">' + esc(r.title) + "</span>" + catBadge(r.title, r.category) +
+              '<span class="r-meta">score ' + r.score + "</span></a>";
+          }).join("") + "</div>" +
+          '<p style="color:var(--text-faint);font-size:12px;margin-top:8px">模型：' + esc(data.model || "") + "</p>";
+      })
+      .catch(function (err) {
+        el.innerHTML = '<div class="empty-state">语义搜索不可用：' + esc(err.message) +
+          '<br><a href="/embed.html">去向量索引页</a></div>';
+      });
   }
 
   /* ---------------------------------------------------------------- wiki page */
@@ -750,7 +806,9 @@
       suggest.hidden = true;
       if (!q) return;
       if (state.fts === null) state.fts = true;
-      setHash("/search?q=" + encodeURIComponent(q));
+      var url = "/search?q=" + encodeURIComponent(q);
+      if (semMode) url += "&semantic=1";
+      setHash(url);
     } else if (e.key === "Escape") {
       suggest.hidden = true;
       input.blur();
@@ -792,6 +850,28 @@
     e.preventDefault();
     renderRandom();
   });
+
+  function applySemMode(on) {
+    semMode = !!on;
+    localStorage.setItem("dbw-semantic", semMode ? "1" : "0");
+    if (semToggle) {
+      semToggle.classList.toggle("on", semMode);
+      semToggle.textContent = semMode ? "语义 ON" : "语义";
+      semToggle.title = semMode
+        ? "语义搜索已开启：按回车触发 embedding"
+        : "开启语义搜索（只在回车时调用 embedding）";
+    }
+    if (input) {
+      input.placeholder = semMode ? "语义搜索（回车触发）…" : "搜索标签 / 角色 / 画师 / 术语…";
+    }
+  }
+  applySemMode(semMode);
+  if (semToggle) {
+    semToggle.addEventListener("click", function () {
+      applySemMode(!semMode);
+      if (location.hash.indexOf("#/search") === 0) route();
+    });
+  }
 
   var themeBtn = document.getElementById("themeBtn");
   var savedTheme = localStorage.getItem("dbw-theme");

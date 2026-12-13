@@ -40,6 +40,11 @@ DEFAULT_CONFIG = {
     "scope": "character,copyright",
     "max_chars": 400,
     "timeout": 180,
+    "rerank_enabled": False,
+    "rerank_base_url": "",
+    "rerank_model": "qwen3-reranker-0.6b",
+    "rerank_path": "/rerank",
+    "rerank_top_n": 50,
 }
 
 _lock = threading.Lock()
@@ -113,8 +118,11 @@ def save_config(data):
     cfg["batch_size"] = max(1, min(int(cfg.get("batch_size") or 32), 256))
     cfg["max_chars"] = max(100, min(int(cfg.get("max_chars") or 400), 2000))
     cfg["timeout"] = max(10, min(int(cfg.get("timeout") or 180), 600))
+    cfg["rerank_top_n"] = max(5, min(int(cfg.get("rerank_top_n") or 50), 200))
     if not str(cfg.get("base_url") or "").startswith(("http://", "https://")):
         raise ValueError("base_url must start with http:// or https://")
+    if cfg.get("rerank_base_url") and not str(cfg["rerank_base_url"]).startswith(("http://", "https://")):
+        raise ValueError("rerank_base_url must start with http:// or https://")
     with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
         json.dump(cfg, fh, ensure_ascii=False, indent=2)
     return cfg
@@ -130,6 +138,11 @@ def public_config():
         "scope": cfg["scope"],
         "max_chars": cfg["max_chars"],
         "timeout": cfg["timeout"],
+        "rerank_enabled": bool(cfg.get("rerank_enabled")),
+        "rerank_base_url": cfg.get("rerank_base_url") or "",
+        "rerank_model": cfg.get("rerank_model") or "",
+        "rerank_path": cfg.get("rerank_path") or "/rerank",
+        "rerank_top_n": int(cfg.get("rerank_top_n") or 50),
         "has_key": bool(cfg.get("api_key")),
     }
 
@@ -138,8 +151,8 @@ def public_config():
 # OpenAI-compatible client
 # --------------------------------------------------------------------------
 
-def _request(cfg, path, payload=None, timeout=None):
-    url = cfg["base_url"].rstrip("/") + path
+def _request(cfg, path="", payload=None, timeout=None, url=None):
+    url = url or (cfg["base_url"].rstrip("/") + path)
     data = None
     headers = {"Accept": "application/json", "User-Agent": "danbooru-wiki-offline"}
     if cfg.get("api_key"):
@@ -167,6 +180,41 @@ def embed_texts(cfg, texts):
         raise RuntimeError("embedding server returned %d vectors for %d inputs" % (len(items), len(texts)))
     items.sort(key=lambda x: x.get("index", 0))
     return [np.asarray(x["embedding"], dtype=np.float32) for x in items]
+
+
+def rerank_texts(cfg, query, documents, top_n=None):
+    """Call an OpenAI/Cohere/Jina-style /rerank endpoint.
+
+    Returns [(document_index, relevance_score)] sorted by score desc.
+    """
+    if not documents:
+        return []
+    base = (cfg.get("rerank_base_url") or cfg.get("base_url") or "").rstrip("/")
+    path = cfg.get("rerank_path") or "/rerank"
+    if not path.startswith("/"):
+        path = "/" + path
+    payload = {
+        "model": cfg.get("rerank_model") or "",
+        "query": query,
+        "documents": documents,
+    }
+    if top_n:
+        payload["top_n"] = int(top_n)
+    data = _request(cfg, payload=payload, url=base + path)
+    if isinstance(data, dict) and data.get("error"):
+        raise RuntimeError(str(data["error"]))
+    items = data.get("results")
+    if items is None:
+        items = data.get("data") or []
+    out = []
+    for item in items:
+        idx = item.get("index")
+        score = item.get("relevance_score", item.get("score"))
+        if idx is None or score is None:
+            continue
+        out.append((int(idx), float(score)))
+    out.sort(key=lambda x: x[1], reverse=True)
+    return out[: int(top_n or len(out))]
 
 
 # --------------------------------------------------------------------------
@@ -378,10 +426,12 @@ def _load_index():
     return _cache["vectors"], _cache["ids"], _cache["meta"]
 
 
-def semantic_search(query, limit=10, category=None):
+def semantic_search(query, limit=10, category=None, rerank=None):
     if np is None:
         raise RuntimeError("numpy is not installed")
     cfg = load_config()
+    if rerank is None:
+        rerank = bool(cfg.get("rerank_enabled"))
     vectors, ids, meta = _load_index()
     if meta.get("model") and meta["model"] != cfg["model"]:
         raise RuntimeError(
@@ -398,33 +448,70 @@ def semantic_search(query, limit=10, category=None):
     for start in range(0, len(ids), chunk):
         block = np.asarray(vectors[start:start + chunk], dtype=np.float32)
         scores[start:start + chunk] = block @ qv
-    take = min(max(limit * 5, 50), len(ids))
-    top = np.argpartition(-scores, take - 1)[:take]
+
+    pool = max(limit * 5, 50)
+    if rerank:
+        pool = max(pool, int(cfg.get("rerank_top_n") or 50))
+    pool = min(pool, len(ids))
+    top = np.argpartition(-scores, pool - 1)[:pool]
     top = top[np.argsort(-scores[top])]
+
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
-    out = []
+    candidates = []
     try:
         for i in top:
             pid = int(ids[i])
             row = conn.execute(
-                "SELECT id,title,aliases,category,post_count FROM pages WHERE id=?", (pid,)
+                "SELECT id,title,aliases,body,category,post_count FROM pages WHERE id=?", (pid,)
             ).fetchone()
             if not row:
                 continue
             if category is not None and row["category"] != category:
                 continue
-            out.append(
+            text = " | ".join(
+                x for x in (
+                    row["title"],
+                    (row["aliases"] or "").replace("\n", ", "),
+                    _body_text(row["body"], cfg.get("max_chars", 400)),
+                ) if x
+            )
+            candidates.append(
                 {
                     "id": row["id"],
                     "title": row["title"],
                     "category": row["category"],
                     "post_count": row["post_count"],
                     "score": round(float(scores[i]), 4),
+                    "text": text,
                 }
             )
-            if len(out) >= limit:
-                break
     finally:
         conn.close()
-    return {"query": query, "count": len(out), "results": out, "model": meta.get("model")}
+
+    rerank_meta = {"enabled": bool(rerank), "applied": False, "model": cfg.get("rerank_model") or ""}
+    if rerank and candidates:
+        try:
+            ranked = rerank_texts(cfg, query, [c["text"] for c in candidates], top_n=limit)
+            ordered = []
+            for idx, score in ranked:
+                if 0 <= idx < len(candidates):
+                    item = dict(candidates[idx])
+                    item["rerank_score"] = round(score, 4)
+                    ordered.append(item)
+            if ordered:
+                candidates = ordered
+                rerank_meta["applied"] = True
+        except Exception as exc:  # noqa: BLE001
+            rerank_meta["error"] = str(exc)
+
+    results = candidates[:limit]
+    for item in results:
+        item.pop("text", None)
+    return {
+        "query": query,
+        "count": len(results),
+        "results": results,
+        "model": meta.get("model"),
+        "rerank": rerank_meta,
+    }
