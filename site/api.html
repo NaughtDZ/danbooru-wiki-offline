@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Danbooru Wiki API · 接口说明</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  .api-wrap { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 40px; max-width: 1180px; margin: 0 auto; padding: 30px 22px 80px; }
+  .api-nav { position: sticky; top: 78px; align-self: start; max-height: calc(100vh - 100px); overflow-y: auto; font-size: 13px; border-left: 1px solid var(--border-soft); padding-left: 14px; }
+  .api-nav h3 { margin: 0 0 8px; font-size: 11px; letter-spacing: 1px; text-transform: uppercase; color: var(--text-faint); }
+  .api-nav a { display: block; padding: 4px 0; color: var(--text-dim); }
+  .api-nav a:hover { color: var(--accent); text-decoration: none; }
+  .api-nav a.mono { font-family: var(--mono); font-size: 12px; }
+  .api-main h1 { font-size: clamp(24px, 3vw, 34px); margin: 0 0 8px; letter-spacing: -0.5px; }
+  .api-main > p.lead { color: var(--text-dim); max-width: 760px; margin: 0 0 22px; }
+  .api-section { margin-top: 40px; }
+  .api-section > h2 { font-size: 13px; letter-spacing: 1.4px; text-transform: uppercase; color: var(--text-faint); margin: 0 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--border-soft); }
+  .ep { background: var(--panel); border: 1px solid var(--border-soft); border-radius: var(--radius); padding: 18px 20px; margin-bottom: 14px; }
+  .ep-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .method { font-family: var(--mono); font-size: 11px; font-weight: 700; letter-spacing: 0.5px; padding: 3px 8px; border-radius: 5px; }
+  .method.get { color: #7dd3a8; background: rgba(52, 211, 153, 0.12); border: 1px solid rgba(52, 211, 153, 0.3); }
+  .method.post { color: #f0b26b; background: rgba(251, 146, 60, 0.12); border: 1px solid rgba(251, 146, 60, 0.3); }
+  .ep-path { font-family: var(--mono); font-size: 14px; color: var(--text); }
+  .ep-title { margin: 8px 0 0; color: var(--text-dim); font-size: 14px; }
+  .ep h4 { margin: 18px 0 6px; font-size: 12px; letter-spacing: 0.8px; text-transform: uppercase; color: var(--text-faint); }
+  .ep table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .ep th, .ep td { text-align: left; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
+  .ep th { color: var(--text-faint); font-weight: 600; font-size: 12px; }
+  .ep td code, .ep p code, .ep li code { font-family: var(--mono); font-size: 12px; background: var(--panel-2); border: 1px solid var(--border-soft); border-radius: 4px; padding: 0 4px; }
+  pre.code { position: relative; background: var(--bg-soft); border: 1px solid var(--border-soft); border-radius: 9px; padding: 12px 70px 12px 14px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; color: var(--text); margin: 0; }
+  pre.code .c { color: var(--text-faint); }
+  .copy { position: absolute; top: 6px; right: 6px; font-size: 11px; padding: 2px 7px; border-radius: 5px; border: 1px solid var(--border); background: var(--panel); color: var(--text-faint); cursor: pointer; }
+  .copy:hover { color: var(--text); border-color: var(--accent); }
+  details { margin-top: 8px; }
+  details summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+  .note { border-left: 3px solid var(--accent); background: var(--accent-soft); padding: 10px 14px; border-radius: 0 8px 8px 0; color: var(--text-dim); font-size: 13.5px; margin: 14px 0; }
+  .pill { display: inline-block; font-family: var(--mono); font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--panel-2); color: var(--text-dim); border: 1px solid var(--border-soft); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 900px) { .api-wrap { grid-template-columns: 1fr; } .api-nav { display: none; } .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/#/">
+    <span class="brand-mark">db</span>
+    <span class="brand-text">danbooru<em>wiki</em></span>
+    <span class="badge">api</span>
+  </a>
+  <div class="searchbox" style="visibility:hidden"></div>
+  <nav class="nav">
+    <a href="/#/">← 返回 Wiki</a>
+    <a href="/api/v1/openapi.json">OpenAPI</a>
+    <button id="themeBtn" class="icon-btn" title="切换主题">◐</button>
+  </nav>
+</header>
+
+<div class="api-wrap">
+  <aside class="api-nav">
+    <h3>开始</h3>
+    <a href="#quickstart">快速开始</a>
+    <a href="#agent">给 Agent 用</a>
+    <a href="#errors">错误码</a>
+    <h3>端点</h3>
+    <a class="mono" href="#health">GET /health</a>
+    <a class="mono" href="#stats">GET /stats</a>
+    <a class="mono" href="#search">GET /search</a>
+    <a class="mono" href="#wiki">GET /wiki/{title}</a>
+    <a class="mono" href="#resolve">GET /resolve</a>
+    <a class="mono" href="#related">GET /related/{title}</a>
+    <a class="mono" href="#random">GET /random</a>
+    <a class="mono" href="#batch">POST /wiki/batch</a>
+    <a class="mono" href="#analyze">POST /prompt/analyze</a>
+    <a class="mono" href="#check">POST /prompt/check</a>
+    <a class="mono" href="#context">POST /prompt/context</a>
+    <a class="mono" href="#openapi">GET /openapi.json</a>
+  </aside>
+
+  <main class="api-main">
+    <h1>Danbooru Wiki HTTP API</h1>
+    <p class="lead">
+      本机离线 Wiki 的只读接口：290,564 条词条、295,012 个别名、FTS5 全文检索。
+      Agent（DSH / 其他）可以直接 HTTP 调用，查标签定义、解析别名、检查提示词里的未知 tag，
+      再把 wiki 内容拼进 LLM prompt 来写 Danbooru 风格提示词。
+    </p>
+    <p>
+      <span class="pill">Base URL: <code id="baseUrl">http://127.0.0.1:8765</code></span>
+      <span class="pill">无需鉴权</span>
+      <span class="pill">仅监听 127.0.0.1</span>
+      <span class="pill">CORS: *</span>
+    </p>
+
+    <section class="api-section" id="quickstart">
+      <h2>快速开始</h2>
+      <div class="grid2">
+        <div>
+          <h4 style="margin-top:0">查一个词条</h4>
+          <pre class="code"><button class="copy">复制</button>curl "http://127.0.0.1:8765/api/v1/wiki/1girl"</pre>
+        </div>
+        <div>
+          <h4 style="margin-top:0">搜索</h4>
+          <pre class="code"><button class="copy">复制</button>curl "http://127.0.0.1:8765/api/v1/search?q=twintails&amp;limit=5"</pre>
+        </div>
+        <div>
+          <h4 style="margin-top:0">查全文纯文本</h4>
+          <pre class="code"><button class="copy">复制</button>curl "http://127.0.0.1:8765/api/v1/wiki/twintails?format=text"</pre>
+        </div>
+        <div>
+          <h4 style="margin-top:0">分析提示词</h4>
+          <pre class="code"><button class="copy">复制</button>curl -X POST http://127.0.0.1:8765/api/v1/prompt/analyze \
+  -H "Content-Type: application/json" \
+  -d '{"text":"1girl, solo, blue_eyes, (twintails:1.2)"}'</pre>
+        </div>
+      </div>
+      <div class="note">
+        所有端点都返回 UTF-8 JSON（<code>format=text/markdown</code> 除外）。
+        词条标题就是 Danbooru tag，别名（中日韩英）也能直接查。
+      </div>
+    </section>
+
+    <section class="api-section" id="agent">
+      <h2>给 Agent 用：写提示词的流程</h2>
+      <ol style="color:var(--text-dim);font-size:14px;line-height:1.9">
+        <li><b>分析</b>：把用户草稿 POST 到 <a href="#analyze">/prompt/analyze</a>，拿到每个 tag 的 <code>canonical</code>、<code>summary</code>、<code>aliases</code>，以及 <code>found:false</code> 的未知 tag 和相似建议。</li>
+        <li><b>补全</b>：对未知/拼错的 tag 调 <a href="#resolve">/resolve</a> 或使用 <code>suggestions</code>；需要更多细节就调 <a href="#wiki">/wiki/{title}?include=summary,related</a>。</li>
+        <li><b>组装</b>：调 <a href="#context">/prompt/context</a> 直接得到一段可塞进 LLM 的 wiki 上下文（每个 tag 一段：定义 + 别名 + 相关标签）。</li>
+        <li><b>产出</b>：让 LLM 依据上下文改写成 Danbooru 标签串，再用 <a href="#check">/prompt/check</a> 校验一遍。</li>
+      </ol>
+      <h4>Python 示例</h4>
+      <pre class="code"><button class="copy">复制</button>import requests
+
+BASE = "http://127.0.0.1:8765/api/v1"
+
+def wiki_context(prompt: str, max_chars: int = 4000) -> str:
+    r = requests.post(BASE + "/prompt/context", json={"text": prompt, "max_chars": max_chars})
+    r.raise_for_status()
+    return r.json()["context"]
+
+def analyze(prompt: str) -> dict:
+    r = requests.post(BASE + "/prompt/analyze", json={"text": prompt, "include_related": True})
+    r.raise_for_status()
+    return r.json()
+
+prompt = "1girl, solo, blue_eyes, twin tails"
+data = analyze(prompt)
+for t in data["tags"]:
+    if t["found"]:
+        print(t["canonical"], "->", t["summary"][:80])
+    else:
+        print("UNKNOWN", t["tag"], "suggest:", [s["title"] for s in t["suggestions"]])
+
+print(wiki_context(prompt)[:500])</pre>
+      <h4>给 LLM 的 system prompt 片段（可直接抄）</h4>
+      <pre class="code"><button class="copy">复制</button>你可以访问本地 Danbooru Wiki API（http://127.0.0.1:8765/api/v1）。
+写提示词前，先调用 POST /prompt/context，把返回的 context 作为标签依据；
+不确定的标签用 GET /resolve?name=... 查规范名；最后用 POST /prompt/check 校验。
+不要编造 wiki 里不存在的标签，遇到 found:false 时改用 suggestions 里的规范标签。</pre>
+    </section>
+
+    <section class="api-section">
+      <h2>端点</h2>
+
+      <div class="ep" id="health">
+        <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/v1/health</span></div>
+        <p class="ep-title">健康检查与数据规模。Agent 启动时先探测这个。</p>
+        <h4>响应</h4>
+        <pre class="code"><button class="copy">复制</button>{
+  "ok": true,
+  "count": 290564,
+  "snapshot": "2026-06-01",
+  "fts": true,
+  "service": "danbooru-wiki-offline",
+  "version": "1.1"
+}</pre>
+      </div>
+
+      <div class="ep" id="stats">
+        <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/v1/stats</span></div>
+        <p class="ep-title">数据集统计（词条数、别名数、帮助页数、快照日期）。</p>
+      </div>
+
+      <div class="ep" id="search">
+        <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/v1/search</span></div>
+        <p class="ep-title">搜索词条。默认先匹配标题/别名，再用 FTS5 全文补足。</p>
+        <h4>参数</h4>
+        <table>
+          <tr><th>参数</th><th>类型</th><th>说明</th></tr>
+          <tr><td><code>q</code></td><td>string</td><td>必填，关键词（中/日/英均可）</td></tr>
+          <tr><td><code>limit</code></td><td>int</td><td>1–100，默认 20</td></tr>
+          <tr><td><code>mode</code></td><td>enum</td><td><code>auto</code>（默认）/ <code>title</code> / <code>fulltext</code></td></tr>
+        </table>
+        <h4>响应</h4>
+        <pre class="code"><button class="copy">复制</button>{
+  "query": "twintails",
+  "mode": "auto",
+  "count": 2,
+  "results": [
+    {"id": 45, "title": "twintails", "aliases": ["双马尾", "ツインテール"], "snippet": "", "match": "title"},
+    {"id": 9820, "title": "short_twintails", "aliases": ["短双马尾"], "snippet": "", "match": "title"}
+  ]
+}</pre>
+      </div>
+
+      <div class="ep" id="wiki">
+        <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/v1/wiki/{title}</span></div>
+        <p class="ep-title">取一个词条。{title} 可以是标题、别名或数字 id；默认返回摘要 + 别名 + 相关标签。</p>
+        <h4>参数</h4>
+        <table>
+          <tr><th>参数</th><th>说明</th></tr>
+          <tr><td><code>format</code></td><td><code>json</code>（默认）/ <code>text</code>（纯文本正文）/ <code>markdown</code></td></tr>
+          <tr><td><code>include</code></td><td>逗号分隔：<code>summary,aliases,related,headings,body,text,markdown</code>。默认 <code>summary,aliases,related,headings</code></td></tr>
+        </table>
+        <h4>示例</h4>
+        <pre class="code"><button class="copy">复制</button># 精简 JSON
+curl "http://127.0.0.1:8765/api/v1/wiki/twintails"
+
+# 带正文纯文本，适合直接喂 LLM
+curl "http://127.0.0.1:8765/api/v1/wiki/twintails?format=text"
+
+# 一次拿全（body 是原始 DText）
+curl "http://127.0.0.1:8765/api/v1/wiki/twintails?include=summary,aliases,related,body,text,markdown"</pre>
+        <h4>响应（默认）</h4>
+        <pre class="code"><button class="copy">复制</button>{
+  "id": 45,
+  "title": "twintails",
+  "aliases": ["双马尾", "雙馬尾", "ツインテール", "트윈테일"],
+  "updated_at": "2026-12-06T05:42:05.916-05:00",
+  "url": "http://127.0.0.1:8765/#/p/45",
+  "source_url": "https://danbooru.donmai.us/wiki_pages/twintails",
+  "summary": "A hair style where the hair is tied into sections forming two ponytails.",
+  "headings": [{"level": 4, "anchor": "", "text": "Examples"}],
+  "related": [{"id": 180, "title": "sidelocks"}, {"id": 2936, "title": "ponytail"}]
+}</pre>
+      </div>
+
+      <div class="ep" id="resolve">
+        <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/v1/resolve</span></div>
+        <p class="ep-title">把别名 / 拼写 / 中文名解析成规范 tag；找不到时返回相似词条建议。</p>
+        <h4>参数</h4>
+        <table>
+          <tr><th>参数</th><th>说明</th></tr>
+          <tr><td><code>name</code></td><td>必填，标题、别名或模糊名</td></tr>
+        </table>
+        <pre class="code"><button class="copy">复制</button>curl "http://127.0.0.1:8765/api/v1/resolve?name=%E5%8F%8C%E9%A9%AC%E5%B0%BE"
+
+{
+  "input": "双马尾",
+  "found": true,
+  "canonical": "twintails",
+  "id": 45,
+  "matched_by": "alias",
+  "aliases": ["双马尾", "雙馬尾", "ツインテール"],
+  "summary": "A hair style where the hair is tied into sections forming two ponytails."
+}</pre>
+      </div>
+
+      <div class="ep" id="related">
+        <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/v1/related/{title}</span></div>
+        <p class="ep-title">词条正文里 <code>[[链接]]</code> 指向的相关标签（按出现顺序去重）。</p>
+      </div>
+
+      <div class="ep" id="random">
+        <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/v1/random</span></div>
+        <p class="ep-title">随机词条，返回 <code>id</code> / <code>title</code> / <code>url</code>。</p>
+      </div>
+
+      <div class="ep" id="batch">
+        <div class="ep-head"><span class="method post">POST</span><span class="ep-path">/api/v1/wiki/batch</span></div>
+        <p class="ep-title">一次取多个词条（最多 50），适合 agent 批量补全提示词里的标签。</p>
+        <h4>请求</h4>
+        <pre class="code"><button class="copy">复制</button>curl -X POST http://127.0.0.1:8765/api/v1/wiki/batch \
+  -H "Content-Type: application/json" \
+  -d '{"titles":["1girl","solo","blue_eyes"],"include":"summary,aliases,related"}'</pre>
+        <h4>响应</h4>
+        <pre class="code"><button class="copy">复制</button>{
+  "count": 3,
+  "results": [{"id": 29999, "title": "1girl", "summary": "...", "aliases": ["..."], "related": []}],
+  "missing": ["not_a_real_tag"]
+}</pre>
+      </div>
+
+      <div class="ep" id="analyze">
+        <div class="ep-head"><span class="method post">POST</span><span class="ep-path">/api/v1/prompt/analyze</span></div>
+        <p class="ep-title">逐 tag 分析提示词：解析权重语法、规范名、wiki 摘要、别名、相关标签；未知 tag 给相似建议。</p>
+        <h4>请求体</h4>
+        <table>
+          <tr><th>字段</th><th>类型</th><th>说明</th></tr>
+          <tr><td><code>text</code></td><td>string</td><td>必填，用逗号/分号/换行分隔的标签串</td></tr>
+          <tr><td><code>include_related</code></td><td>bool</td><td>是否附带相关标签，默认 false</td></tr>
+          <tr><td><code>limit</code></td><td>int</td><td>最多分析多少个 tag，默认 200</td></tr>
+        </table>
+        <p style="color:var(--text-dim);font-size:13px">支持 <code>(tag:1.2)</code>、<code>{tag}</code>、<code>[tag]</code>、<code>tag:1.2</code>、<code>&lt;lora:name:0.8&gt;</code>（后者标记为 control，不查 wiki）。</p>
+        <h4>响应</h4>
+        <pre class="code"><button class="copy">复制</button>{
+  "count": 3, "found": 2, "unknown": 1,
+  "tags": [
+    {"raw": "1girl", "tag": "1girl", "found": true, "weight": 1.0,
+     "canonical": "1girl", "id": 29999,
+     "aliases": ["女の子", "少女"], "summary": "An image containing one female character."},
+    {"raw": "blue_eyes", "tag": "blue_eyes", "found": true, "weight": 1.0,
+     "canonical": "blue_eyes", "id": 15844, "aliases": ["碧眼"], "summary": "..."},
+    {"raw": "twin_tail", "tag": "twin_tail", "found": false,
+     "suggestions": [{"id": 45, "title": "twintails"}]}
+  ]
+}</pre>
+      </div>
+
+      <div class="ep" id="check">
+        <div class="ep-head"><span class="method post">POST</span><span class="ep-path">/api/v1/prompt/check</span></div>
+        <p class="ep-title">轻量校验：只返回每个 tag 是否存在、规范名和相似建议，不返回正文。适合最终检查。</p>
+        <h4>请求</h4>
+        <pre class="code"><button class="copy">复制</button>curl -X POST http://127.0.0.1:8765/api/v1/prompt/check \
+  -H "Content-Type: application/json" \
+  -d '{"tags":["1girl","blie_eyes"]}'</pre>
+        <pre class="code"><button class="copy">复制</button>{
+  "count": 2, "found": 1, "unknown": 1,
+  "tags": [
+    {"tag": "1girl", "found": true, "canonical": "1girl", "id": 29999, "matched_by": "title"},
+    {"tag": "blie_eyes", "found": false,
+     "suggestions": [{"id": 15844, "title": "blue_eyes"}]}
+  ]
+}</pre>
+      </div>
+
+      <div class="ep" id="context">
+        <div class="ep-head"><span class="method post">POST</span><span class="ep-path">/api/v1/prompt/context</span></div>
+        <p class="ep-title">把提示词里的标签批量转成一段 LLM 可直接使用的上下文（每 tag 一段：定义、别名、相关标签）。</p>
+        <h4>请求</h4>
+        <table>
+          <tr><th>字段</th><th>说明</th></tr>
+          <tr><td><code>text</code></td><td>必填，标签串</td></tr>
+          <tr><td><code>max_chars</code></td><td>上下文长度上限，默认 4000，最大 20000</td></tr>
+          <tr><td><code>include_aliases</code></td><td>是否包含别名，默认 true</td></tr>
+        </table>
+        <pre class="code"><button class="copy">复制</button>curl -X POST http://127.0.0.1:8765/api/v1/prompt/context \
+  -H "Content-Type: application/json" \
+  -d '{"text":"1girl, twintails, blue_eyes","max_chars":2000}'
+
+{
+  "count": 3,
+  "found_in_prompt": 3,
+  "chars": 742,
+  "context": "## 1girl\nAn image containing one female character.\naliases: 女の子, 少女\nrelated: solo, 1boy\n\n## twintails\n..."
+}</pre>
+      </div>
+
+      <div class="ep" id="openapi">
+        <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/v1/openapi.json</span></div>
+        <p class="ep-title">OpenAPI 3.0 描述，供 agent / 工具自动发现端点与参数。</p>
+        <pre class="code"><button class="copy">复制</button>curl "http://127.0.0.1:8765/api/v1/openapi.json"</pre>
+      </div>
+    </section>
+
+    <section class="api-section" id="errors">
+      <h2>错误码</h2>
+      <table class="ep" style="display:table;width:100%">
+        <tr><th>状态码</th><th>含义</th></tr>
+        <tr><td><code>200</code></td><td>成功</td></tr>
+        <tr><td><code>400</code></td><td>参数错误（缺 q/name/text、JSON 非法、mode 非法）</td></tr>
+        <tr><td><code>404</code></td><td>词条不存在或路径不存在</td></tr>
+        <tr><td><code>500</code></td><td>服务内部错误</td></tr>
+        <tr><td><code>501</code></td><td>索引未构建（site/data/wiki.db 不存在）</td></tr>
+      </table>
+      <p style="color:var(--text-faint);font-size:13px;margin-top:10px">
+        错误响应统一为 <code>{"error": "...", "status": 404}</code>。
+      </p>
+    </section>
+
+    <section class="api-section">
+      <h2>说明</h2>
+      <ul style="color:var(--text-dim);font-size:14px;line-height:1.9">
+        <li>服务只监听 <code>127.0.0.1</code>，没有鉴权；不要在公网暴露。</li>
+        <li>词条正文是 Danbooru 社区原文（DText），<code>format=text</code> 会去掉标记；<code>format=markdown</code> 保留结构。</li>
+        <li>中文查询走 LIKE 兜底，英文走 FTS5；别名可直接当标题查。</li>
+        <li>数据更新后重启 <code>serve.py</code> 不需要，重新执行 <code>tools/build.py</code> 即可。</li>
+      </ul>
+    </section>
+  </main>
+</div>
+
+<script>
+  (function () {
+    var base = document.getElementById("baseUrl");
+    if (base) base.textContent = location.origin;
+    function bindCopy() {
+      document.querySelectorAll("pre.code").forEach(function (pre) {
+        var btn = pre.querySelector(".copy");
+        if (!btn) return;
+        btn.addEventListener("click", function () {
+          var text = pre.innerText.replace(/^复制\s*/, "");
+          if (navigator.clipboard) navigator.clipboard.writeText(text).then(function () {
+            btn.textContent = "已复制";
+            setTimeout(function () { btn.textContent = "复制"; }, 1200);
+          });
+        });
+      });
+    }
+    bindCopy();
+    var themeBtn = document.getElementById("themeBtn");
+    var saved = localStorage.getItem("dbw-theme");
+    if (saved) document.documentElement.setAttribute("data-theme", saved);
+    themeBtn.addEventListener("click", function () {
+      var cur = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", cur);
+      localStorage.setItem("dbw-theme", cur);
+    });
+  })();
+</script>
+</body>
+</html>

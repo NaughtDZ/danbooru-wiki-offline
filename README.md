@@ -88,6 +88,35 @@ Windows 也可以双击 **`启动离线Wiki.bat`**，会自动打开浏览器。
 | `Esc` | 关闭搜索建议 |
 | 右上角 ◐ | 切换深色 / 浅色主题 |
 
+## HTTP API（给 Agent / 脚本用）
+
+服务同时提供一套只读 HTTP API，适合 DSH 等 agent 直接查 wiki 来写提示词：
+
+- 文档页：<http://127.0.0.1:8765/api.html>
+- OpenAPI 3.0：<http://127.0.0.1:8765/api/v1/openapi.json>
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/health` | 健康检查 + 数据规模 |
+| GET | `/api/v1/wiki/{title}` | 取词条（标题 / 别名 / 数字 id），`?format=text` 直接拿纯文本 |
+| GET | `/api/v1/search?q=` | 标题 / 别名 / 全文搜索 |
+| GET | `/api/v1/resolve?name=` | 别名 / 拼写 → 规范 tag，找不到给相似建议 |
+| GET | `/api/v1/related/{title}` | 词条正文提到的相关标签 |
+| POST | `/api/v1/wiki/batch` | 一次取最多 50 个词条 |
+| POST | `/api/v1/prompt/analyze` | 逐 tag 分析提示词：规范名、wiki 摘要、别名、未知 tag 建议 |
+| POST | `/api/v1/prompt/check` | 轻量校验 tag 是否存在 |
+| POST | `/api/v1/prompt/context` | 生成可直接塞进 LLM 的 wiki 上下文 |
+
+```bash
+curl "http://127.0.0.1:8765/api/v1/wiki/1girl"
+
+curl -X POST http://127.0.0.1:8765/api/v1/prompt/context \
+  -H "Content-Type: application/json" \
+  -d '{"text":"1girl, twintails, blue_eyes","max_chars":2000}'
+```
+
+所有端点无鉴权、仅监听 `127.0.0.1`、开放 CORS。
+
 ## 目录结构
 
 ```
@@ -100,6 +129,7 @@ danbooru-wiki-offline/
 │  └─ build.py               # 生成分片 + 索引 + FTS5 数据库
 ├─ site/
 │  ├─ index.html
+│  ├─ api.html           # HTTP API 文档
 │  ├─ assets/{app.js,style.css}
 │  └─ data/              # 构建产物，不入库（.gitignore）
 └─ docs/                 # 截图

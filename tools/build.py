@@ -152,18 +152,30 @@ def build_fts(pages):
             title, aliases, body,
             tokenize='unicode61 remove_diacritics 2'
         );
+        CREATE TABLE titles(id INTEGER PRIMARY KEY, title TEXT NOT NULL, title_lower TEXT NOT NULL);
+        CREATE TABLE alias_map(alias TEXT NOT NULL, id INTEGER NOT NULL);
         """
     )
     rows = []
     fts_rows = []
     for p in pages:
         title = p.get("title") or ""
-        aliases = " ".join(a for a in (p.get("other_names") or []) if a)
+        aliases = "\n".join(a for a in (p.get("other_names") or []) if a)
         body = clean_text(p.get("body"))
         rows.append((p["id"], title, aliases, body, p.get("updated_at") or ""))
         fts_rows.append((p["id"], title, aliases, body))
     conn.executemany("INSERT INTO pages(id,title,aliases,body,updated_at) VALUES(?,?,?,?,?)", rows)
     conn.executemany("INSERT INTO pages_fts(rowid,title,aliases,body) VALUES(?,?,?,?)", fts_rows)
+    title_rows = [(p["id"], p.get("title") or "", (p.get("title") or "").lower()) for p in pages]
+    alias_rows = []
+    for p in pages:
+        for alias in p.get("other_names") or []:
+            if alias:
+                alias_rows.append((alias.lower(), p["id"]))
+    conn.executemany("INSERT INTO titles(id,title,title_lower) VALUES(?,?,?)", title_rows)
+    conn.executemany("INSERT INTO alias_map(alias,id) VALUES(?,?)", alias_rows)
+    conn.execute("CREATE INDEX idx_titles_lower ON titles(title_lower)")
+    conn.execute("CREATE INDEX idx_alias_map ON alias_map(alias)")
     conn.commit()
     conn.execute("INSERT INTO pages_fts(pages_fts) VALUES('optimize')")
     conn.commit()

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Local server for the offline Danbooru wiki.
 
-Serves the static site out of ./site and adds a few JSON endpoints backed by
+Serves the static site out of ./site and exposes a JSON HTTP API backed by
 the SQLite FTS5 index (data/wiki.db).  Everything binds to 127.0.0.1 only.
+
+API docs:   http://127.0.0.1:8765/api.html
+OpenAPI:    http://127.0.0.1:8765/api/v1/openapi.json
 """
 import argparse
-import html
 import json
+import html
 import os
 import re
 import socket
@@ -15,166 +18,23 @@ import sys
 import threading
 import urllib.parse
 import webbrowser
+import difflib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SITE = os.path.join(ROOT, "site")
 DB_PATH = os.path.join(SITE, "data", "wiki.db")
+META_PATH = os.path.join(SITE, "data", "meta.json")
 
 CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]")
 MARK_OPEN = "\x01"
 MARK_CLOSE = "\x02"
+MAX_POST_BYTES = 2 * 1024 * 1024
 
 
-def fts_query(text):
-    """Turn user input into a safe FTS5 MATCH expression (prefix match per token)."""
-    tokens = re.findall(r"[^\s\"'()*:^\-]+", text)
-    parts = []
-    for token in tokens[:8]:
-        token = token.replace('"', "")
-        if token:
-            parts.append('"%s"*' % token)
-    return " ".join(parts)
-
-
-class Handler(SimpleHTTPRequestHandler):
-    server_version = "DanbooruWikiOffline/1.0"
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=SITE, **kwargs)
-
-    def log_message(self, fmt, *args):
-        if os.environ.get("DB_WIKI_VERBOSE"):
-            super().log_message(fmt, *args)
-
-    def do_GET(self):
-        parsed = urllib.parse.urlparse(self.path)
-        if parsed.path.startswith("/api/"):
-            self.handle_api(parsed)
-            return
-        super().do_GET()
-
-    def send_json(self, obj, status=200):
-        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def handle_api(self, parsed):
-        qs = urllib.parse.parse_qs(parsed.query)
-        try:
-            if parsed.path == "/api/health":
-                self.api_health()
-            elif parsed.path == "/api/search":
-                self.api_search(qs)
-            elif parsed.path == "/api/random":
-                self.api_random()
-            else:
-                self.send_json({"error": "not found"}, 404)
-        except BrokenPipeError:
-            pass
-        except Exception as exc:  # noqa: BLE001
-            self.send_json({"error": str(exc)}, 500)
-
-    def api_health(self):
-        ok = os.path.exists(DB_PATH)
-        count = 0
-        if ok:
-            conn = sqlite3.connect(DB_PATH)
-            try:
-                count = conn.execute("SELECT COUNT(*) FROM pages").fetchone()[0]
-            finally:
-                conn.close()
-        self.send_json({"ok": ok, "count": count})
-
-    def api_random(self):
-        if not os.path.exists(DB_PATH):
-            self.send_json({"error": "no full-text index"}, 501)
-            return
-        conn = sqlite3.connect(DB_PATH)
-        try:
-            row = conn.execute("SELECT id, title FROM pages ORDER BY RANDOM() LIMIT 1").fetchone()
-        finally:
-            conn.close()
-        self.send_json({"id": row[0], "title": row[1]} if row else {})
-
-    def api_search(self, qs):
-        query = (qs.get("q") or [""])[0].strip()
-        limit = min(int((qs.get("limit") or ["40"])[0] or 40), 100)
-        if not query:
-            self.send_json({"results": [], "mode": "empty"})
-            return
-        if not os.path.exists(DB_PATH):
-            self.send_json({"results": [], "mode": "unavailable", "error": "no full-text index"}, 200)
-            return
-
-        results = []
-        mode = "fts"
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
-        try:
-            if CJK_RE.search(query):
-                mode = "like"
-                like = "%" + query.replace("%", "\\%").replace("_", "\\_") + "%"
-                rows = conn.execute(
-                    """
-                    SELECT id, title, updated_at, aliases, body
-                    FROM pages
-                    WHERE title LIKE ? ESCAPE '\\' OR aliases LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
-                    ORDER BY CASE WHEN title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, length(title)
-                    LIMIT ?
-                    """,
-                    (like, like, like, like, limit),
-                ).fetchall()
-                for row in rows:
-                    title, aliases, body = row["title"], row["aliases"] or "", row["body"] or ""
-                    low = query.lower()
-                    if low in title.lower():
-                        snippet = ""
-                    elif low in aliases.lower():
-                        snippet = highlight(aliases.replace("\n", " · ")[:240], query)
-                    else:
-                        snippet = highlight(clean_dtext(extract_around(body, query)), query)
-                    results.append(
-                        {
-                            "id": row["id"],
-                            "title": title,
-                            "updated_at": row["updated_at"],
-                            "snippet": snippet,
-                        }
-                    )
-            else:
-                match = fts_query(query)
-                if not match:
-                    self.send_json({"results": [], "mode": "empty"})
-                    return
-                rows = conn.execute(
-                    """
-                    SELECT p.id, p.title, p.updated_at,
-                           snippet(pages_fts, -1, ?, ?, '…', 22) AS snip
-                    FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid
-                    WHERE pages_fts MATCH ?
-                    ORDER BY rank
-                    LIMIT ?
-                    """,
-                    (MARK_OPEN, MARK_CLOSE, match, limit),
-                ).fetchall()
-                for row in rows:
-                    results.append(
-                        {
-                            "id": row["id"],
-                            "title": row["title"],
-                            "updated_at": row["updated_at"],
-                            "snippet": render_snippet(clean_dtext(row["snip"] or "")),
-                        }
-                    )
-        finally:
-            conn.close()
-        self.send_json({"results": results, "mode": mode, "query": query})
-
+# --------------------------------------------------------------------------
+# DText helpers
+# --------------------------------------------------------------------------
 
 DTEXT_LINK_RE = re.compile(r"\[\[([^\[\]|]+)\|([^\]]+)\]\]")
 DTEXT_LINK2_RE = re.compile(r"\[\[([^\[\]]+)\]\]")
@@ -187,6 +47,7 @@ DTEXT_TEMPLATE_RE = re.compile(r"\{\{[^{}\n]+\}\}")
 
 
 def clean_dtext(text):
+    """One-line plain text, used for search snippets."""
     text = DTEXT_LINK_RE.sub(r"\2", text)
     text = DTEXT_LINK2_RE.sub(r"\1", text)
     text = DTEXT_EXT_RE.sub("", text)
@@ -201,13 +62,120 @@ def clean_dtext(text):
     return text.strip()
 
 
-def extract_around(body, needle, width=180):
-    pos = body.lower().find(needle.lower())
-    if pos < 0:
-        return body[: width * 2]
-    start = max(0, pos - width)
-    end = min(len(body), pos + len(needle) + width)
-    return ("…" if start else "") + body[start:end] + ("…" if end < len(body) else "")
+def _inline_dtext(s, mode):
+    s = DTEXT_LINK_RE.sub(lambda m: m.group(2), s)
+    s = DTEXT_LINK2_RE.sub(lambda m: m.group(1), s)
+    if mode == "markdown":
+        s = re.sub(r'"([^"\n]+)":(https?://[^\s<]+)', r"[\1](\2)", s)
+        s = re.sub(
+            r'"([^"\n]+)":(/[^\s<]*)',
+            lambda m: "[%s](https://danbooru.donmai.us%s)" % (m.group(1), m.group(2)),
+            s,
+        )
+    else:
+        s = re.sub(r'"([^"\n]+)":(https?://[^\s<]+|/[^\s<]*)', r"\1", s)
+    s = re.sub(r"\[(b|i|u|s|spoiler|tn)\](.*?)\[/\1\]", r"\2", s, flags=re.I | re.S)
+    s = re.sub(r"\[math\](.*?)\[/math\]", r"`\1`", s, flags=re.I | re.S)
+    s = re.sub(r"\[code\](.*?)\[/code\]", lambda m: "`%s`" % m.group(1).strip(), s, flags=re.I | re.S)
+    s = re.sub(r"\{\{[^{}\n]+\}\}", "", s)
+    s = re.sub(r"!post #\d+|!asset #\d+", "", s)
+    s = re.sub(r"\[\/?(?:expand|quote)(?:=[^\]]*)?\]", "", s, flags=re.I)
+    return s.strip()
+
+
+def dtext_to_markdown(body, mode="markdown"):
+    """Convert Danbooru DText to Markdown, or to plain text when mode == 'text'."""
+    lines = (body or "").replace("\r\n", "\n").split("\n")
+    out = []
+    in_code = False
+    code = []
+    for line in lines:
+        stripped = line.strip()
+        if not in_code and stripped.lower().startswith("[code]"):
+            rest = stripped.split("[code]", 1)[1]
+            if "[/code]" in rest:
+                out.append("```\n" + rest.split("[/code]")[0] + "\n```")
+            else:
+                in_code = True
+                code = [rest] if rest.strip() else []
+            continue
+        if in_code:
+            if "[/code]" in line:
+                code.append(line.split("[/code]")[0])
+                out.append("```\n" + "\n".join(code).rstrip() + "\n```")
+                in_code = False
+            else:
+                code.append(line)
+            continue
+        m = re.match(r"^\s*h([1-6])(?:#[\w:.-]+)?\.\s*(.*)$", line)
+        if m:
+            out.append("#" * min(6, int(m.group(1))) + " " + _inline_dtext(m.group(2), mode))
+            continue
+        m = re.match(r"^(\*+|#+)\s+(.*)$", line)
+        if m:
+            depth = len(m.group(1))
+            prefix = "  " * (depth - 1)
+            out.append(prefix + ("- " if m.group(1)[0] == "*" else "1. ") + _inline_dtext(m.group(2), mode))
+            continue
+        if re.match(r"^\s*\[quote\]", line):
+            body_line = re.sub(r"^\s*\[quote\]\s*", "", line)
+            out.append("> " + _inline_dtext(body_line, mode))
+            continue
+        if re.match(r"^\s*\[/quote\]", line):
+            continue
+        out.append(_inline_dtext(line, mode) if stripped else "")
+    text = "\n".join(out)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    if mode == "text":
+        text = re.sub(r"(?m)^#{1,6}\s*", "", text)
+        text = re.sub(r"(?m)^\s*[-*]\s+", "  ", text)
+        text = re.sub(r"(?m)^>\s*", "", text)
+        text = text.replace("`", "")
+    return text.strip()
+
+
+def make_summary(body, limit=320):
+    md = dtext_to_markdown(body, "text")
+    for para in md.split("\n\n"):
+        p = para.strip()
+        if p and not p.startswith("#"):
+            return p[:limit] + ("…" if len(p) > limit else "")
+    return ""
+
+
+def extract_headings(body):
+    out = []
+    for m in re.finditer(r"(?m)^\s*h([1-6])(?:#([\w:.-]+))?\.\s*(.*)$", body or ""):
+        out.append({"level": int(m.group(1)), "anchor": m.group(2) or "", "text": clean_dtext(m.group(3))})
+    return out
+
+
+def extract_links(body):
+    seen = []
+    for m in re.finditer(r"\[\[([^\[\]|]+)(?:\|([^\]]+))?\]\]", body or ""):
+        target = m.group(1).strip()
+        if target and target not in seen:
+            seen.append(target)
+    return seen
+
+
+def fts_query(text):
+    """Turn user input into a safe FTS5 MATCH expression (prefix match per token)."""
+    tokens = re.findall(r"[^\s\"'()*:^\-]+", text)
+    parts = []
+    for token in tokens[:8]:
+        token = token.replace('"', "")
+        if token:
+            parts.append('"%s"*' % token)
+    return " ".join(parts)
+
+
+def highlight(text, needle):
+    escaped = html.escape(text)
+    escaped_needle = html.escape(needle)
+    if not escaped_needle:
+        return escaped
+    return re.sub(re.escape(escaped_needle), lambda m: "<mark>" + m.group(0) + "</mark>", escaped, flags=re.IGNORECASE)
 
 
 def render_snippet(raw):
@@ -223,12 +191,936 @@ def render_snippet(raw):
     return "".join(out)
 
 
-def highlight(text, needle):
-    escaped = html.escape(text)
-    escaped_needle = html.escape(needle)
-    if not escaped_needle:
-        return escaped
-    return re.sub(re.escape(escaped_needle), lambda m: "<mark>" + m.group(0) + "</mark>", escaped, flags=re.IGNORECASE)
+def extract_around(body, needle, width=180):
+    pos = body.lower().find(needle.lower())
+    if pos < 0:
+        return body[: width * 2]
+    start = max(0, pos - width)
+    end = min(len(body), pos + len(needle) + width)
+    return ("…" if start else "") + body[start:end] + ("…" if end < len(body) else "")
+
+
+# --------------------------------------------------------------------------
+# Prompt parsing
+# --------------------------------------------------------------------------
+
+TAG_SPLIT_RE = re.compile(r"[,;\n]+")
+
+
+def parse_prompt(text):
+    """Parse a Stable-Diffusion style prompt into tags with weights."""
+    items = []
+    for raw in TAG_SPLIT_RE.split(text or ""):
+        raw = raw.strip()
+        if not raw:
+            continue
+        if raw.startswith("<") and raw.endswith(">"):
+            items.append({"raw": raw, "tag": raw, "type": "control", "weight": 1.0})
+            continue
+        weight = 1.0
+        t = raw
+        m = re.match(r"^\((.*):([0-9.]+)\)$", t)
+        if m:
+            t, weight = m.group(1).strip(), float(m.group(2))
+        elif t.startswith("(") and t.endswith(")"):
+            t = t[1:-1].strip()
+        elif t.startswith("{") and t.endswith("}"):
+            t = t[1:-1].strip()
+            weight = 1.1
+        elif t.startswith("[") and t.endswith("]"):
+            t = t[1:-1].strip()
+            weight = 0.9
+        m = re.match(r"^(.*?):([0-9.]+)$", t)
+        if m and not t.lower().startswith(("http", "help")):
+            t, weight = m.group(1).strip(), float(m.group(2))
+        t = re.sub(r"\s+", "_", t.strip().lower())
+        items.append({"raw": raw, "tag": t, "type": "tag", "weight": round(weight, 3)})
+    return items
+
+
+# --------------------------------------------------------------------------
+# DB helpers
+# --------------------------------------------------------------------------
+
+def open_db():
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def has_table(conn, name):
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+    ).fetchone() is not None
+
+
+def get_page(conn, pid):
+    return conn.execute(
+        "SELECT id,title,aliases,body,updated_at FROM pages WHERE id=?", (pid,)
+    ).fetchone()
+
+
+def lookup(conn, name):
+    """Resolve a title or alias to a page row. Returns (row, how) or (None, None)."""
+    name = (name or "").strip()
+    if not name:
+        return None, None
+    if has_table(conn, "titles"):
+        row = conn.execute("SELECT id FROM titles WHERE title_lower=? LIMIT 1", (name.lower(),)).fetchone()
+        if row:
+            return get_page(conn, row["id"]), "title"
+        row = conn.execute("SELECT id FROM alias_map WHERE alias=? LIMIT 1", (name.lower(),)).fetchone()
+        if row:
+            return get_page(conn, row["id"]), "alias"
+        return None, None
+    row = conn.execute(
+        "SELECT id,title,aliases,body,updated_at FROM pages WHERE lower(title)=lower(?) LIMIT 1", (name,)
+    ).fetchone()
+    if row:
+        return row, "title"
+    alias_like = "%\n" + name.lower() + "\n%"
+    row = conn.execute(
+        "SELECT id,title,aliases,body,updated_at FROM pages WHERE '\n' || lower(aliases) || '\n' LIKE ? LIMIT 1",
+        (alias_like,),
+    ).fetchone()
+    if row:
+        return row, "alias"
+    return None, None
+
+
+def resolve_links(conn, targets, limit=60, exclude_id=None):
+    targets = targets[:limit]
+    if not targets:
+        return []
+    placeholders = ",".join("?" for _ in targets)
+    if has_table(conn, "titles"):
+        rows = conn.execute(
+            "SELECT id,title FROM titles WHERE title_lower IN (%s)" % placeholders,
+            [t.lower() for t in targets],
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id,title FROM pages WHERE lower(title) IN (%s)" % placeholders,
+            [t.lower() for t in targets],
+        ).fetchall()
+    by_title = {r["title"].lower(): r for r in rows}
+    out = []
+    for t in targets:
+        r = by_title.get(t.lower())
+        if r and r["id"] != exclude_id:
+            out.append({"id": r["id"], "title": r["title"]})
+    return out
+
+
+def suggest_titles(conn, tag, limit=3):
+    variants = [tag, tag.replace("_", ""), tag.replace("_", " ")]
+    seen = set()
+    out = []
+    fast = has_table(conn, "titles")
+    for variant in variants:
+        variant = variant.strip()
+        if not variant:
+            continue
+        if fast:
+            rows = conn.execute(
+                "SELECT id,title FROM titles WHERE title_lower LIKE ? ORDER BY length(title) LIMIT ?",
+                ("%" + variant.lower() + "%", limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id,title FROM pages WHERE lower(title) LIKE ? ORDER BY length(title) LIMIT ?",
+                ("%" + variant.lower() + "%", limit),
+            ).fetchall()
+        for r in rows:
+            if r["id"] not in seen:
+                seen.add(r["id"])
+                out.append({"id": r["id"], "title": r["title"]})
+        if len(out) >= limit:
+            break
+    if len(out) >= limit:
+        return out[:limit]
+
+    # spelling fallback: rank a length-bounded candidate set by similarity
+    q = tag.strip().lower()
+    if not q:
+        return out[:limit]
+    candidates = {}
+    token = max(q.replace("_", " ").split(), key=len) if q else ""
+    lo, hi = max(1, len(q) - 4), len(q) + 4
+    if len(token) >= 3:
+        if fast:
+            rows = conn.execute(
+                "SELECT id,title FROM titles WHERE title_lower LIKE ? AND length(title) BETWEEN ? AND ? "
+                "ORDER BY length(title) LIMIT 2000",
+                ("%" + token + "%", lo, hi),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id,title FROM pages WHERE lower(title) LIKE ? AND length(title) BETWEEN ? AND ? "
+                "ORDER BY length(title) LIMIT 2000",
+                ("%" + token + "%", lo, hi),
+            ).fetchall()
+        for r in rows:
+            candidates[r["title"]] = r
+    if len(candidates) < 80:
+        if fast:
+            rows = conn.execute(
+                "SELECT id,title FROM titles WHERE title_lower LIKE ? AND length(title) BETWEEN ? AND ? "
+                "ORDER BY length(title) LIMIT 1500",
+                (q[0] + "%", max(1, len(q) - 3), len(q) + 3),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id,title FROM pages WHERE lower(title) LIKE ? AND length(title) BETWEEN ? AND ? "
+                "ORDER BY length(title) LIMIT 1500",
+                (q[0] + "%", max(1, len(q) - 3), len(q) + 3),
+            ).fetchall()
+        for r in rows:
+            candidates[r["title"]] = r
+    close = difflib.get_close_matches(q, list(candidates.keys()), n=limit, cutoff=0.55)
+    for name in close:
+        r = candidates[name]
+        if r["id"] not in seen:
+            seen.add(r["id"])
+            out.append({"id": r["id"], "title": r["title"]})
+    return out[:limit]
+
+
+def page_payload(conn, row, include=None, base_url="", how=None):
+    include = set(include or ["summary", "aliases", "related", "headings"])
+    aliases = [a for a in (row["aliases"] or "").split("\n") if a]
+    payload = {
+        "id": row["id"],
+        "title": row["title"],
+        "aliases": aliases,
+        "updated_at": row["updated_at"],
+        "url": base_url + "/#/p/" + str(row["id"]),
+        "source_url": "https://danbooru.donmai.us/wiki_pages/" + urllib.parse.quote(row["title"]),
+    }
+    if how:
+        payload["matched_by"] = how
+    if "summary" in include:
+        payload["summary"] = make_summary(row["body"])
+    if "headings" in include:
+        payload["headings"] = extract_headings(row["body"])
+    if "body" in include:
+        payload["body"] = row["body"]
+    if "text" in include:
+        payload["text"] = dtext_to_markdown(row["body"], "text")
+    if "markdown" in include:
+        payload["markdown"] = dtext_to_markdown(row["body"], "markdown")
+    if "related" in include:
+        payload["related"] = resolve_links(conn, extract_links(row["body"]), exclude_id=row["id"])
+    return payload
+
+
+class Handler(SimpleHTTPRequestHandler):
+    server_version = "DanbooruWikiOffline/1.1"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=SITE, **kwargs)
+
+    def log_message(self, fmt, *args):
+        if os.environ.get("DB_WIKI_VERBOSE"):
+            super().log_message(fmt, *args)
+
+    # ---------------------------------------------------------------- HTTP
+
+    def base_url(self):
+        host = self.headers.get("Host") or "127.0.0.1"
+        return "http://" + host
+
+    def send_cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+    def send_json(self, obj, status=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_cors()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_text(self, text, content_type="text/plain; charset=utf-8", status=200):
+        body = text.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_cors()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_cors()
+        self.send_header("Access-Control-Max-Age", "86400")
+        self.end_headers()
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path.startswith("/api/"):
+            self.handle_api(parsed)
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if not parsed.path.startswith("/api/"):
+            self.send_json({"error": "not found"}, 404)
+            return
+        self.handle_api(parsed)
+
+    # ------------------------------------------------------------- dispatch
+
+    def handle_api(self, parsed):
+        path = parsed.path.rstrip("/")
+        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        try:
+            if path in ("/api/health", "/api/v1/health"):
+                return self.api_health()
+            if path in ("/api/search", "/api/v1/search"):
+                return self.api_search(qs)
+            if path in ("/api/random", "/api/v1/random"):
+                return self.api_random()
+            if path == "/api/v1/stats":
+                return self.api_stats()
+            if path == "/api/v1/openapi.json":
+                return self.send_json(openapi_spec(self.base_url()))
+            if path == "/api/v1/wiki/batch" and self.command == "POST":
+                return self.api_batch()
+            if path == "/api/v1/wiki":
+                return self.api_wiki(qs=qs)
+            if path.startswith("/api/v1/wiki/"):
+                return self.api_wiki(
+                    title=urllib.parse.unquote(path[len("/api/v1/wiki/"):]), qs=qs
+                )
+            if path.startswith("/api/v1/related/"):
+                return self.api_related(urllib.parse.unquote(path[len("/api/v1/related/"):]))
+            if path == "/api/v1/resolve":
+                return self.api_resolve(qs)
+            if path == "/api/v1/prompt/analyze" and self.command == "POST":
+                return self.api_prompt_analyze()
+            if path == "/api/v1/prompt/check" and self.command == "POST":
+                return self.api_prompt_check()
+            if path == "/api/v1/prompt/context" and self.command == "POST":
+                return self.api_prompt_context()
+            self.send_json({"error": "not found", "path": parsed.path}, 404)
+        except ValueError as exc:
+            self.send_json({"error": str(exc), "status": 400}, 400)
+        except BrokenPipeError:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            self.send_json({"error": str(exc), "status": 500}, 500)
+
+    # --------------------------------------------------------------- read
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_POST_BYTES:
+            raise ValueError("request body too large (max %d bytes)" % MAX_POST_BYTES)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            data = json.loads(raw.decode("utf-8") or "{}")
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError("invalid JSON body: %s" % exc)
+        if not isinstance(data, dict):
+            raise ValueError("JSON body must be an object")
+        return data
+
+    def arg(self, qs, key, default=""):
+        return (qs.get(key) or [default])[0]
+
+    # -------------------------------------------------------------- endpoints
+
+    def api_health(self):
+        ok = os.path.exists(DB_PATH)
+        count = 0
+        snapshot = None
+        if ok:
+            try:
+                meta = json.load(open(META_PATH, encoding="utf-8"))
+                count = meta.get("count") or 0
+                snapshot = meta.get("snapshot")
+            except Exception:  # noqa: BLE001
+                pass
+        self.send_json(
+            {
+                "ok": ok,
+                "count": count,
+                "snapshot": snapshot,
+                "fts": os.path.exists(DB_PATH),
+                "service": "danbooru-wiki-offline",
+                "version": "1.1",
+            }
+        )
+
+    def api_stats(self):
+        if not os.path.exists(META_PATH):
+            self.send_json({"error": "meta.json missing; run tools/build.py"}, 501)
+            return
+        meta = json.load(open(META_PATH, encoding="utf-8"))
+        self.send_json(
+            {
+                "count": meta.get("count"),
+                "aliases": meta.get("aliases"),
+                "help_count": meta.get("help_count"),
+                "snapshot": meta.get("snapshot"),
+                "generated_at": meta.get("generated_at"),
+                "shards": meta.get("shards"),
+                "has_fts": meta.get("has_fts"),
+            }
+        )
+
+    def api_search(self, qs):
+        query = self.arg(qs, "q").strip()
+        limit = max(1, min(int(self.arg(qs, "limit", "20") or 20), 100))
+        mode = (self.arg(qs, "mode", "auto") or "auto").lower()
+        if mode not in ("auto", "title", "fulltext"):
+            raise ValueError("mode must be auto, title or fulltext")
+        if not query:
+            self.send_json({"query": "", "mode": "empty", "results": []})
+            return
+        if not os.path.exists(DB_PATH):
+            self.send_json({"query": query, "mode": "unavailable", "results": [], "error": "no index"}, 200)
+            return
+
+        conn = open_db()
+        try:
+            results = []
+            if mode in ("auto", "title"):
+                results.extend(self.search_titles(conn, query, limit))
+            if mode == "fulltext" or (mode == "auto" and len(results) < limit):
+                wanted = limit if mode == "fulltext" else limit - len(results)
+                seen = {r["id"] for r in results}
+                for r in self.search_fulltext(conn, query, wanted + len(seen)):
+                    if r["id"] not in seen:
+                        results.append(r)
+                    if len(results) >= limit:
+                        break
+        finally:
+            conn.close()
+        self.send_json({"query": query, "mode": mode, "count": len(results), "results": results[:limit]})
+
+    def search_titles(self, conn, query, limit):
+        q = query.lower()
+        like = "%" + q.replace("%", "\\%").replace("_", "\\_") + "%"
+        rows = conn.execute(
+            """
+            SELECT id,title,aliases,updated_at FROM pages
+            WHERE lower(title) LIKE ? ESCAPE '\\' OR lower(aliases) LIKE ? ESCAPE '\\'
+            ORDER BY CASE WHEN lower(title)=? THEN 0 WHEN lower(title) LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END,
+                     length(title)
+            LIMIT ?
+            """,
+            (like, like, q, q + "%", limit),
+        ).fetchall()
+        out = []
+        for r in rows:
+            aliases = [a for a in (r["aliases"] or "").split("\n") if a]
+            out.append(
+                {
+                    "id": r["id"],
+                    "title": r["title"],
+                    "aliases": aliases[:8],
+                    "updated_at": r["updated_at"],
+                    "snippet": "",
+                    "match": "title",
+                }
+            )
+        return out
+
+    def search_fulltext(self, conn, query, limit):
+        out = []
+        if CJK_RE.search(query):
+            like = "%" + query.replace("%", "\\%").replace("_", "\\_") + "%"
+            rows = conn.execute(
+                """
+                SELECT id,title,aliases,updated_at,body FROM pages
+                WHERE title LIKE ? ESCAPE '\\' OR aliases LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
+                ORDER BY CASE WHEN title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, length(title)
+                LIMIT ?
+                """,
+                (like, like, like, like, limit),
+            ).fetchall()
+            for r in rows:
+                body = r["body"] or ""
+                low = query.lower()
+                if low in r["title"].lower():
+                    snippet = ""
+                elif low in (r["aliases"] or "").lower():
+                    snippet = highlight((r["aliases"] or "").replace("\n", " · ")[:240], query)
+                else:
+                    snippet = highlight(clean_dtext(extract_around(body, query)), query)
+                out.append(
+                    {
+                        "id": r["id"],
+                        "title": r["title"],
+                        "aliases": (r["aliases"] or "").split("\n")[:5],
+                        "updated_at": r["updated_at"],
+                        "snippet": snippet,
+                        "match": "fulltext",
+                    }
+                )
+            return out
+        match = fts_query(query)
+        if not match:
+            return []
+        rows = conn.execute(
+            """
+            SELECT p.id, p.title, p.aliases, p.updated_at, snippet(pages_fts, -1, ?, ?, '…', 22) AS snip
+            FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid
+            WHERE pages_fts MATCH ?
+            ORDER BY rank
+            LIMIT ?
+            """,
+            (MARK_OPEN, MARK_CLOSE, match, limit),
+        ).fetchall()
+        for r in rows:
+            out.append(
+                {
+                    "id": r["id"],
+                    "title": r["title"],
+                    "aliases": (r["aliases"] or "").split("\n")[:5],
+                    "updated_at": r["updated_at"],
+                    "snippet": render_snippet(clean_dtext(r["snip"] or "")),
+                    "match": "fulltext",
+                }
+            )
+        return out
+
+    def api_random(self):
+        conn = open_db()
+        try:
+            row = conn.execute("SELECT id,title FROM pages ORDER BY RANDOM() LIMIT 1").fetchone()
+        finally:
+            conn.close()
+        self.send_json(
+            {
+                "id": row["id"],
+                "title": row["title"],
+                "url": self.base_url() + "/#/p/" + str(row["id"]),
+            }
+            if row
+            else {}
+        )
+
+    def api_wiki(self, title=None, qs=None):
+        qs = qs or {}
+        if not title:
+            title = self.arg(qs, "title") or self.arg(qs, "id") or self.arg(qs, "name")
+        title = (title or "").strip()
+        if not title:
+            raise ValueError("missing title (use /api/v1/wiki/<title> or ?title=)")
+        include = self.arg(qs, "include")
+        include_set = [x.strip() for x in include.split(",") if x.strip()] if include else None
+        fmt = (self.arg(qs, "format", "json") or "json").lower()
+        conn = open_db()
+        try:
+            if title.isdigit():
+                row = conn.execute(
+                    "SELECT id,title,aliases,body,updated_at FROM pages WHERE id=?", (int(title),)
+                ).fetchone()
+                how = "id" if row else None
+            else:
+                row, how = lookup(conn, title)
+            if not row:
+                self.send_json({"error": "wiki page not found", "query": title, "status": 404}, 404)
+                return
+            if fmt in ("text", "plain"):
+                self.send_text(dtext_to_markdown(row["body"], "text"))
+                return
+            if fmt in ("md", "markdown"):
+                self.send_text("# " + row["title"] + "\n\n" + dtext_to_markdown(row["body"], "markdown"), "text/markdown; charset=utf-8")
+                return
+            payload = page_payload(conn, row, include_set, self.base_url(), how)
+        finally:
+            conn.close()
+        self.send_json(payload)
+
+    def api_related(self, title):
+        conn = open_db()
+        try:
+            row, how = lookup(conn, title)
+            if not row:
+                self.send_json({"error": "wiki page not found", "query": title, "status": 404}, 404)
+                return
+            related = resolve_links(conn, extract_links(row["body"]), exclude_id=row["id"])
+        finally:
+            conn.close()
+        self.send_json({"title": row["title"], "id": row["id"], "count": len(related), "related": related})
+
+    def api_resolve(self, qs):
+        name = self.arg(qs, "name") or self.arg(qs, "q")
+        name = name.strip()
+        if not name:
+            raise ValueError("missing name (?name=)")
+        conn = open_db()
+        try:
+            row, how = lookup(conn, name)
+            if not row:
+                self.send_json(
+                    {
+                        "input": name,
+                        "found": False,
+                        "canonical": None,
+                        "suggestions": suggest_titles(conn, name, 5),
+                    }
+                )
+                return
+            aliases = [a for a in (row["aliases"] or "").split("\n") if a]
+            self.send_json(
+                {
+                    "input": name,
+                    "found": True,
+                    "canonical": row["title"],
+                    "id": row["id"],
+                    "matched_by": how,
+                    "aliases": aliases[:12],
+                    "summary": make_summary(row["body"]),
+                }
+            )
+        finally:
+            conn.close()
+
+    def api_batch(self):
+        data = self.read_json()
+        titles = data.get("titles") or data.get("tags") or []
+        if not isinstance(titles, list):
+            raise ValueError("titles must be an array")
+        titles = [str(t).strip() for t in titles if str(t).strip()][:50]
+        include = data.get("include")
+        include_set = [x.strip() for x in include.split(",")] if isinstance(include, str) and include else None
+        results = []
+        missing = []
+        conn = open_db()
+        try:
+            for t in titles:
+                row, how = lookup(conn, t)
+                if row:
+                    results.append(page_payload(conn, row, include_set, self.base_url(), how))
+                else:
+                    missing.append(t)
+        finally:
+            conn.close()
+        self.send_json({"count": len(results), "results": results, "missing": missing})
+
+    def api_prompt_analyze(self):
+        data = self.read_json()
+        text = data.get("text") or data.get("prompt") or ""
+        if not text.strip():
+            raise ValueError("missing text (the prompt to analyze)")
+        include_related = bool(data.get("include_related", False))
+        limit = max(1, min(int(data.get("limit", 200)), 500))
+        items = parse_prompt(text)[:limit]
+        conn = open_db()
+        try:
+            tags = []
+            found = 0
+            for item in items:
+                if item["type"] == "control":
+                    tags.append(
+                        {"raw": item["raw"], "tag": item["tag"], "found": None, "type": "control", "weight": item["weight"]}
+                    )
+                    continue
+                row, how = lookup(conn, item["tag"])
+                if row:
+                    found += 1
+                    aliases = [a for a in (row["aliases"] or "").split("\n") if a]
+                    entry = {
+                        "raw": item["raw"],
+                        "tag": item["tag"],
+                        "found": True,
+                        "type": "tag",
+                        "weight": item["weight"],
+                        "canonical": row["title"],
+                        "id": row["id"],
+                        "matched_by": how,
+                        "aliases": aliases[:12],
+                        "summary": make_summary(row["body"]),
+                    }
+                    if include_related:
+                        entry["related"] = resolve_links(conn, extract_links(row["body"]), exclude_id=row["id"])
+                    tags.append(entry)
+                else:
+                    tags.append(
+                        {
+                            "raw": item["raw"],
+                            "tag": item["tag"],
+                            "found": False,
+                            "type": "tag",
+                            "weight": item["weight"],
+                            "suggestions": suggest_titles(conn, item["tag"], 3),
+                        }
+                    )
+        finally:
+            conn.close()
+        self.send_json(
+            {
+                "count": len(tags),
+                "found": found,
+                "unknown": sum(1 for t in tags if t.get("found") is False),
+                "tags": tags,
+            }
+        )
+
+    def api_prompt_check(self):
+        data = self.read_json()
+        raw_tags = data.get("tags")
+        if isinstance(raw_tags, str):
+            raw_tags = parse_prompt(raw_tags)
+            raw_tags = [t["tag"] for t in raw_tags]
+        if not isinstance(raw_tags, list):
+            raise ValueError("tags must be an array or a prompt string")
+        raw_tags = [str(t).strip() for t in raw_tags if str(t).strip()][:200]
+        conn = open_db()
+        try:
+            out = []
+            for t in raw_tags:
+                row, how = lookup(conn, t)
+                if row:
+                    out.append({"tag": t, "found": True, "canonical": row["title"], "id": row["id"], "matched_by": how})
+                else:
+                    out.append({"tag": t, "found": False, "suggestions": suggest_titles(conn, t, 3)})
+        finally:
+            conn.close()
+        found = sum(1 for x in out if x["found"])
+        self.send_json({"count": len(out), "found": found, "unknown": len(out) - found, "tags": out})
+
+    def api_prompt_context(self):
+        data = self.read_json()
+        text = data.get("text") or data.get("prompt") or ""
+        if not text.strip():
+            raise ValueError("missing text (the prompt to analyze)")
+        max_chars = max(200, min(int(data.get("max_chars", 4000)), 20000))
+        include_aliases = bool(data.get("include_aliases", True))
+        items = [x for x in parse_prompt(text) if x["type"] == "tag"]
+        blocks = []
+        used = 0
+        found = 0
+        conn = open_db()
+        try:
+            for item in items:
+                row, how = lookup(conn, item["tag"])
+                if not row:
+                    continue
+                found += 1
+                lines = ["## " + row["title"]]
+                summary = make_summary(row["body"], 400)
+                if summary:
+                    lines.append(summary)
+                if include_aliases:
+                    aliases = [a for a in (row["aliases"] or "").split("\n") if a][:8]
+                    if aliases:
+                        lines.append("aliases: " + ", ".join(aliases))
+                related = resolve_links(conn, extract_links(row["body"]), 12, exclude_id=row["id"])
+                if related:
+                    lines.append("related: " + ", ".join(r["title"] for r in related))
+                block = "\n".join(lines)
+                if used + len(block) > max_chars:
+                    break
+                blocks.append(block)
+                used += len(block) + 2
+        finally:
+            conn.close()
+        context = "\n\n".join(blocks)
+        self.send_json(
+            {
+                "count": len(blocks),
+                "found_in_prompt": found,
+                "chars": len(context),
+                "context": context,
+                "note": "Paste 'context' into an LLM prompt; each block is a Danbooru wiki entry for a tag in the input.",
+            }
+        )
+
+
+# --------------------------------------------------------------------------
+# OpenAPI
+# --------------------------------------------------------------------------
+
+def openapi_spec(base_url):
+    def ref(name):
+        return {"$ref": "#/components/schemas/" + name}
+
+    return {
+        "openapi": "3.0.3",
+        "info": {
+            "title": "Danbooru Wiki Offline API",
+            "version": "1.1.0",
+            "description": "Local, offline Danbooru wiki lookup API. 290k entries, aliases and full-text search. No auth, localhost only.",
+        },
+        "servers": [{"url": base_url}],
+        "paths": {
+            "/api/v1/health": {
+                "get": {
+                    "summary": "Health check and dataset stats",
+                    "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": ref("Health")}}}},
+                }
+            },
+            "/api/v1/stats": {
+                "get": {"summary": "Dataset statistics", "responses": {"200": {"description": "OK"}}}
+            },
+            "/api/v1/search": {
+                "get": {
+                    "summary": "Search titles, aliases and full text",
+                    "parameters": [
+                        {"name": "q", "in": "query", "required": True, "schema": {"type": "string"}},
+                        {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 20, "maximum": 100}},
+                        {"name": "mode", "in": "query", "schema": {"type": "string", "enum": ["auto", "title", "fulltext"]}},
+                    ],
+                    "responses": {"200": {"description": "Search results", "content": {"application/json": {"schema": ref("SearchResponse")}}}},
+                }
+            },
+            "/api/v1/wiki/{title}": {
+                "get": {
+                    "summary": "Get a wiki entry by title or alias (or numeric id)",
+                    "parameters": [
+                        {"name": "title", "in": "path", "required": True, "schema": {"type": "string"}},
+                        {"name": "format", "in": "query", "schema": {"type": "string", "enum": ["json", "text", "markdown"]}},
+                        {"name": "include", "in": "query", "description": "comma list: summary,aliases,related,headings,body,text,markdown", "schema": {"type": "string"}},
+                    ],
+                    "responses": {
+                        "200": {"description": "Wiki entry", "content": {"application/json": {"schema": ref("WikiPage")}}},
+                        "404": {"description": "Not found"},
+                    },
+                }
+            },
+            "/api/v1/resolve": {
+                "get": {
+                    "summary": "Resolve an alias or fuzzy name to a canonical tag",
+                    "parameters": [{"name": "name", "in": "query", "required": True, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "Resolution result"}},
+                }
+            },
+            "/api/v1/related/{title}": {
+                "get": {
+                    "summary": "Tags mentioned inside a wiki entry",
+                    "parameters": [{"name": "title", "in": "path", "required": True, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "Related tags"}},
+                }
+            },
+            "/api/v1/random": {"get": {"summary": "Random wiki entry", "responses": {"200": {"description": "OK"}}}},
+            "/api/v1/wiki/batch": {
+                "post": {
+                    "summary": "Get up to 50 wiki entries in one request",
+                    "requestBody": {
+                        "required": True,
+                        "content": {"application/json": {"schema": ref("BatchRequest")}},
+                    },
+                    "responses": {"200": {"description": "Batch result"}},
+                }
+            },
+            "/api/v1/prompt/analyze": {
+                "post": {
+                    "summary": "Analyze a Stable-Diffusion style prompt tag by tag",
+                    "requestBody": {
+                        "required": True,
+                        "content": {"application/json": {"schema": ref("PromptRequest")}},
+                    },
+                    "responses": {"200": {"description": "Per-tag analysis", "content": {"application/json": {"schema": ref("PromptAnalysis")}}}},
+                }
+            },
+            "/api/v1/prompt/check": {
+                "post": {
+                    "summary": "Lightweight tag existence check with suggestions",
+                    "requestBody": {
+                        "required": True,
+                        "content": {"application/json": {"schema": {"type": "object", "properties": {"tags": {"type": "array", "items": {"type": "string"}}}}}},
+                    },
+                    "responses": {"200": {"description": "Check result"}},
+                }
+            },
+            "/api/v1/prompt/context": {
+                "post": {
+                    "summary": "Build an LLM-ready context block from a prompt's tags",
+                    "requestBody": {
+                        "required": True,
+                        "content": {"application/json": {"schema": ref("PromptRequest")}},
+                    },
+                    "responses": {"200": {"description": "Context block"}},
+                }
+            },
+        },
+        "components": {
+            "schemas": {
+                "Health": {
+                    "type": "object",
+                    "properties": {
+                        "ok": {"type": "boolean"},
+                        "count": {"type": "integer"},
+                        "snapshot": {"type": "string"},
+                        "fts": {"type": "boolean"},
+                    },
+                },
+                "SearchHit": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "title": {"type": "string"},
+                        "aliases": {"type": "array", "items": {"type": "string"}},
+                        "snippet": {"type": "string"},
+                        "match": {"type": "string", "enum": ["title", "fulltext"]},
+                    },
+                },
+                "SearchResponse": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "mode": {"type": "string"},
+                        "count": {"type": "integer"},
+                        "results": {"type": "array", "items": ref("SearchHit")},
+                    },
+                },
+                "WikiPage": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "title": {"type": "string"},
+                        "aliases": {"type": "array", "items": {"type": "string"}},
+                        "summary": {"type": "string"},
+                        "body": {"type": "string", "description": "Raw Danbooru DText (only with include=body)"},
+                        "text": {"type": "string", "description": "Plain text (only with include=text)"},
+                        "markdown": {"type": "string"},
+                        "headings": {"type": "array", "items": {"type": "object"}},
+                        "related": {"type": "array", "items": {"type": "object"}},
+                        "url": {"type": "string"},
+                        "source_url": {"type": "string"},
+                    },
+                },
+                "BatchRequest": {
+                    "type": "object",
+                    "properties": {
+                        "titles": {"type": "array", "items": {"type": "string"}, "maxItems": 50},
+                        "include": {"type": "string"},
+                    },
+                    "required": ["titles"],
+                },
+                "PromptRequest": {
+                    "type": "object",
+                    "properties": {
+                        "text": {"type": "string", "description": "Prompt text, tags separated by comma or newline"},
+                        "include_related": {"type": "boolean"},
+                        "max_chars": {"type": "integer", "description": "For /prompt/context"},
+                    },
+                    "required": ["text"],
+                },
+                "PromptAnalysis": {
+                    "type": "object",
+                    "properties": {
+                        "count": {"type": "integer"},
+                        "found": {"type": "integer"},
+                        "unknown": {"type": "integer"},
+                        "tags": {"type": "array", "items": {"type": "object"}},
+                    },
+                },
+            }
+        },
+    }
 
 
 def free_port(preferred):
@@ -256,6 +1148,7 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
     print(f"Danbooru Wiki (offline) -> {url}")
+    print(f"API docs -> {url}api.html")
     print("Ctrl+C to stop.")
     if not args.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
