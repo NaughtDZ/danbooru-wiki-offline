@@ -34,6 +34,7 @@ $CLI  = "$WIKI\tools\wiki_client.py"
 & $PY $CLI search "blue eyes" --limit 5   # 搜索
 & $PY $CLI batch 1girl solo blue_eyes     # 批量查
 & $PY $CLI concept "Fate/Apocrypha 少年 femboy 角色" --category character
+& $PY $CLI semantic "Fate/Apocrypha 少年 femboy 角色" --limit 5
 ```
 
 `analyze` / `check` 支持 `(tag:1.2)`、`{tag}`、`[tag]`、`<lora:...>` 语法；`<...>` 会被标为 control，不查 wiki。
@@ -52,6 +53,8 @@ $CLI  = "$WIKI\tools\wiki_client.py"
 例：「Fate/Apocrypha 里的少年 femboy 角色」→ 应找到 `astolfo_(fate)`。
 
 1. `concept "<用户原话>" --category character`（找角色时务必带 `--category character`）。
+   如果 `/api/v1/embed/status` 显示 `has_index=true`，先试 `semantic "<原话>"` 拿语义候选，
+   再用 `concept` 补字面候选；没有索引就直接 `concept`。
 2. 看返回的 `hard` / `soft` / `stages`：
    - `strict`：字面词和同义词都命中，最可信，直接用 top 结果；
    - `hard`：只命中字面词，较可信；

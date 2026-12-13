@@ -202,6 +202,20 @@ def cmd_concept(args):
             print("   " + r["snippet"][:160].replace("«", "[").replace("»", "]"))
 
 
+def cmd_semantic(args):
+    q = urllib.parse.quote(args.query)
+    path = f"/semantic?q={q}&limit={args.limit}"
+    if args.category:
+        path += "&category=" + urllib.parse.quote(args.category)
+    data = get_json(path)
+    if args.json:
+        print_json(data)
+        return
+    print(f"语义搜索: {data.get('query')}  (model {data.get('model', '?')})")
+    for i, r in enumerate(data.get("results", []), 1):
+        print(f"{i}. {r['title']}  (score {r['score']}, {r['post_count']} posts)")
+
+
 def cmd_batch(args):
     data = post_json("/wiki/batch", {"titles": args.titles, "include": "summary,aliases,related"})
     if args.json:
@@ -272,6 +286,13 @@ def main():
     p.add_argument("--category", default="")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_concept)
+
+    p = sub.add_parser("semantic", help="语义搜索（需要先建向量索引）")
+    p.add_argument("query")
+    p.add_argument("--limit", type=int, default=10)
+    p.add_argument("--category", default="")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_semantic)
 
     p = sub.add_parser("batch", help="批量查词条")
     p.add_argument("titles", nargs="+")

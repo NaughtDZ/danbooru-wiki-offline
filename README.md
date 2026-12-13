@@ -23,6 +23,8 @@
   `is_quality` 质量标记、`post_count`，搜索、API、Skill 都可用
 - **概念检索**：`/api/v1/concept` 把「作品 + 属性 + 角色类型」的自然语言描述拆成字面词和同义词，
   用 FTS 组合检索并按分类/热度排序（如「Fate/Apocrypha 少年 femboy 角色」→ `astolfo_(fate)`）
+- **可选语义搜索**：接任意 OpenAI 兼容的 embedding 服务（LM Studio / Ollama / vLLM），
+  在 <http://127.0.0.1:8765/embed.html> 手动建索引，向量文件存本地 `site/data/`
 - **入口**：按首字母浏览、最近更新、随机词条（`R` 键）、91 篇帮助文档
 - 深色 / 浅色主题、移动端适配
 
@@ -96,6 +98,27 @@ Windows 双击 **`启动离线Wiki.bat`**（脚本会优先使用 `.venv\Scripts
 > 必须通过这个本地服务打开，不能直接双击 `site/index.html`：
 > 浏览器在 `file://` 下会阻止页面读取本地 JSON 数据和全文搜索接口。
 
+## 可选：语义搜索（向量索引）
+
+项目基础功能零第三方依赖；语义搜索需要一个 OpenAI 兼容的 embedding 服务，
+索引文件保存在 `site/data/`，不联网、不上传。
+
+```bash
+# 1. 只往项目 .venv 里装 numpy
+uv pip install --python .venv\\Scripts\\python.exe numpy
+```
+
+2. 启动 Wiki，打开 <http://127.0.0.1:8765/embed.html>
+3. 填 Base URL（LM Studio 默认 `http://127.0.0.1:1234/v1`）、选 embedding 模型
+   （如 `text-embedding-qwen3-embedding-0.6b`）、选范围（默认 character + copyright，约 17.8 万）
+4. 「测试连接」→「保存配置」→「开始向量化」
+5. 构建完成后用页面里的「语义搜索测试」，或 `GET /api/v1/semantic?q=...`
+
+- 配置文件 `config.json`（根目录，含 API key，已 gitignore）
+- 向量文件 `site/data/embeddings.npy` / `embeddings_ids.npy` / `embeddings_meta.json`
+- 中断后再次点「开始向量化」会从上次进度继续
+- 全量 29 万条会很久；默认只索引 character + copyright
+
 ## 常用操作
 
 | 操作 | 说明 |
@@ -120,6 +143,9 @@ Windows 双击 **`启动离线Wiki.bat`**（脚本会优先使用 `.venv\Scripts
 | GET | `/api/v1/wiki/{title}` | 取词条（标题 / 别名 / 数字 id），`?format=text` 直接拿纯文本 |
 | GET | `/api/v1/search?q=` | 标题 / 别名 / 全文搜索 |
 | GET | `/api/v1/concept?q=` | 自然语言概念 → 候选 tag（同义词扩展 + 分类过滤） |
+| GET | `/api/v1/semantic?q=` | 语义搜索（需先在 `/embed.html` 建索引） |
+| POST | `/api/v1/embed/build` | 手动触发向量化 |
+| GET | `/api/v1/embed/status` | 向量化进度 / 索引信息 |
 | GET | `/api/v1/resolve?name=` | 别名 / 拼写 → 规范 tag，找不到给相似建议 |
 | GET | `/api/v1/related/{title}` | 词条正文提到的相关标签 |
 | POST | `/api/v1/wiki/batch` | 一次取最多 50 个词条 |

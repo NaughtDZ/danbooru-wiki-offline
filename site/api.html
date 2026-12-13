@@ -67,6 +67,7 @@
     <a class="mono" href="#categories">GET /categories</a>
     <a class="mono" href="#search">GET /search</a>
     <a class="mono" href="#concept">GET /concept</a>
+    <a class="mono" href="#semantic">GET /semantic</a>
     <a class="mono" href="#wiki">GET /wiki/{title}</a>
     <a class="mono" href="#resolve">GET /resolve</a>
     <a class="mono" href="#related">GET /related/{title}</a>
@@ -255,6 +256,35 @@ print(call("/prompt/check", {"tags": ["1girl", "blie_eyes"]}))</pre>
         <p style="color:var(--text-faint);font-size:13px;margin-top:10px">
           <code>stages</code> 表示命中的检索阶段：<code>strict</code>（字面 + 同义词都命中）、
           <code>hard</code>（只命中字面词）、<code>soft</code>（只命中同义词）。strict 命中时不会再混入噪声结果。
+        </p>
+      </div>
+
+      <div class="ep" id="semantic">
+        <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/v1/semantic</span></div>
+        <p class="ep-title">语义搜索：用 embedding 找「意思接近」的 tag。需要先在
+          <a href="/embed.html">/embed.html</a> 用 LM Studio 等 OpenAI 兼容服务建好索引。</p>
+        <h4>参数</h4>
+        <table>
+          <tr><th>参数</th><th>说明</th></tr>
+          <tr><td><code>q</code></td><td>必填，自然语言查询</td></tr>
+          <tr><td><code>limit</code></td><td>1–50，默认 10</td></tr>
+          <tr><td><code>category</code></td><td>可选，只返回该分类</td></tr>
+        </table>
+        <pre class="code"><button class="copy">复制</button>curl "http://127.0.0.1:8765/api/v1/semantic?q=Fate/Apocrypha%20少年%20femboy%20角色&limit=5"
+
+{
+  "query": "Fate/Apocrypha 少年 femboy 角色",
+  "count": 5,
+  "model": "text-embedding-qwen3-embedding-0.6b",
+  "results": [
+    {"id": 41732, "title": "astolfo_(fate)", "category": 4, "post_count": 7451, "score": 0.71}
+  ]
+}</pre>
+        <p style="color:var(--text-faint);font-size:13px;margin-top:10px">
+          配套端点：<code>GET /api/v1/embed/status</code>（进度/索引信息）、
+          <code>POST /api/v1/embed/build</code>（手动构建）、
+          <code>POST /api/v1/embed/test</code>（测试连接）、
+          <code>GET/POST /api/v1/embed/config</code>（读/写配置）。
         </p>
       </div>
 

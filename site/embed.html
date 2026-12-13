@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>向量索引 · Danbooru Wiki</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  .wrap { max-width: 980px; margin: 0 auto; padding: 30px 22px 80px; }
+  .wrap h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: -0.4px; }
+  .wrap p.lead { color: var(--text-dim); margin: 0 0 22px; }
+  .panel { background: var(--panel); border: 1px solid var(--border-soft); border-radius: var(--radius); padding: 18px 20px; margin-bottom: 16px; }
+  .panel h2 { margin: 0 0 12px; font-size: 12px; letter-spacing: 1.2px; text-transform: uppercase; color: var(--text-faint); }
+  .row { display: grid; grid-template-columns: 150px 1fr; gap: 10px; align-items: center; margin-bottom: 10px; }
+  .row label { color: var(--text-dim); font-size: 13px; }
+  .row input, .row select { width: 100%; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg-soft); color: var(--text); font-size: 13px; outline: none; }
+  .row input:focus { border-color: var(--accent); }
+  .hint { color: var(--text-faint); font-size: 12px; margin: -4px 0 12px 160px; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+  .btn { font-size: 13px; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-soft); color: var(--text); cursor: pointer; }
+  .btn:hover { border-color: var(--accent); }
+  .btn.primary { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--accent); }
+  .btn.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .bar { height: 8px; background: var(--panel-2); border-radius: 99px; overflow: hidden; margin: 12px 0; }
+  .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width 0.3s; }
+  .status { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--text-dim); }
+  .status b { color: var(--text); font-family: var(--mono); }
+  .err { color: var(--danger); font-size: 13px; white-space: pre-wrap; }
+  .ok { color: #4ade80; }
+  .res { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+  .res a { display: flex; gap: 10px; align-items: baseline; padding: 7px 10px; border-radius: 7px; color: var(--text); }
+  .res a:hover { background: var(--bg-soft); text-decoration: none; }
+  .res .score { color: var(--text-faint); font-family: var(--mono); font-size: 11px; margin-left: auto; }
+  .res .cat { margin-left: 0; }
+  pre.log { background: var(--bg-soft); border: 1px solid var(--border-soft); border-radius: 8px; padding: 10px 12px; font-size: 12px; max-height: 160px; overflow: auto; color: var(--text-dim); }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/#/"><span class="brand-mark">db</span><span class="brand-text">danbooru<em>wiki</em></span><span class="badge">vector</span></a>
+  <nav class="nav" style="margin-left:auto">
+    <a href="/#/">← 返回 Wiki</a>
+    <a href="/api.html">API</a>
+    <button id="themeBtn" class="icon-btn" title="切换主题">◐</button>
+  </nav>
+</header>
+
+<div class="wrap">
+  <h1>向量索引</h1>
+  <p class="lead">用任意 OpenAI 兼容的 embedding 服务（LM Studio / Ollama / vLLM…）把 Wiki 词条向量化，
+    之后可以用自然语言做语义搜索。索引文件保存在本项目的 <code>site/data/</code> 下，不走云端。</p>
+
+  <div class="panel">
+    <h2>Embedding 服务</h2>
+    <div class="row"><label>Base URL</label><input id="baseUrl" placeholder="http://127.0.0.1:1234/v1"></div>
+    <div class="row"><label>API Key</label><input id="apiKey" type="password" placeholder="lm-studio（可留空）"></div>
+    <div class="row"><label>模型</label>
+      <div style="display:flex;gap:8px">
+        <select id="modelSelect" style="flex:1"><option value="">（点“拉取模型”加载）</option></select>
+        <input id="model" placeholder="text-embedding-qwen3-embedding-0.6b" style="flex:1.4">
+      </div>
+    </div>
+    <div class="row"><label>批次大小</label><input id="batchSize" type="number" min="1" max="256" value="32"></div>
+    <div class="row"><label>向量化范围</label>
+      <select id="scope">
+        <option value="character,copyright">character + copyright（推荐，约 17.8 万）</option>
+        <option value="character">仅 character</option>
+        <option value="copyright">仅 copyright</option>
+        <option value="general,character,copyright,meta,artist">全部（约 29 万，最慢）</option>
+        <option value="all">全部（含无分类）</option>
+      </select>
+    </div>
+    <div class="row"><label>摘要长度</label><input id="maxChars" type="number" min="100" max="2000" value="400"></div>
+    <div class="hint">Base URL 要带 <code>/v1</code>；LM Studio 默认 <code>http://127.0.0.1:1234/v1</code>。</div>
+    <div class="actions">
+      <button class="btn" id="btnModels">拉取模型</button>
+      <button class="btn" id="btnTest">测试连接</button>
+      <button class="btn primary" id="btnSave">保存配置</button>
+    </div>
+    <div id="configMsg" style="margin-top:10px;font-size:13px"></div>
+  </div>
+
+  <div class="panel">
+    <h2>构建</h2>
+    <div class="status" id="statusLine">
+      <span>状态 <b id="stState">-</b></span>
+      <span>进度 <b id="stProgress">-</b></span>
+      <span>模型 <b id="stModel">-</b></span>
+      <span>维度 <b id="stDim">-</b></span>
+    </div>
+    <div class="bar"><i id="bar"></i></div>
+    <div id="indexInfo" class="status" style="margin-bottom:10px"></div>
+    <div id="buildMsg" class="err"></div>
+    <div class="actions">
+      <button class="btn primary" id="btnBuild">开始向量化</button>
+      <button class="btn danger" id="btnCancel" disabled>取消</button>
+      <button class="btn" id="btnRefresh">刷新状态</button>
+    </div>
+    <p style="color:var(--text-faint);font-size:12px;margin-top:12px">
+      构建是手动触发的后台任务，中途关页面不影响；再次点击会从上次保存的进度继续。
+      向量文件：<code>site/data/embeddings.npy</code> + <code>embeddings_ids.npy</code> + <code>embeddings_meta.json</code>。
+    </p>
+  </div>
+
+  <div class="panel">
+    <h2>语义搜索测试</h2>
+    <div style="display:flex;gap:8px">
+      <input id="q" placeholder="例如：Fate/Apocrypha 里的少年 femboy 角色" style="flex:1;padding:8px 10px;border-radius:7px;border:1px solid var(--border);background:var(--bg-soft);color:var(--text)">
+      <button class="btn primary" id="btnSearch">搜索</button>
+    </div>
+    <div class="res" id="results"></div>
+    <div id="searchMsg" class="err" style="margin-top:8px"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var timer = null;
+
+  function api(path, opts) {
+    opts = opts || {};
+    return fetch(path, {
+      method: opts.method || "GET",
+      headers: opts.body ? { "Content-Type": "application/json" } : {},
+      body: opts.body ? JSON.stringify(opts.body) : undefined
+    }).then(function (r) {
+      return r.json().then(function (d) {
+        if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+        return d;
+      });
+    });
+  }
+
+  function catName(c) {
+    return ({ 0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "meta" })[c] || "unknown";
+  }
+
+  function loadConfig() {
+    return api("/api/v1/embed/config").then(function (c) {
+      $("baseUrl").value = c.base_url || "";
+      $("apiKey").value = c.has_key ? "" : "";
+      $("apiKey").placeholder = c.has_key ? "已保存（留空表示不修改）" : "lm-studio（可留空）";
+      $("model").value = c.model || "";
+      $("batchSize").value = c.batch_size || 32;
+      $("scope").value = c.scope || "character,copyright";
+      $("maxChars").value = c.max_chars || 400;
+    }).catch(function (e) { $("configMsg").textContent = e.message; });
+  }
+
+  function saveConfig() {
+    var body = {
+      base_url: $("baseUrl").value.trim(),
+      model: $("model").value.trim(),
+      batch_size: Number($("batchSize").value || 32),
+      scope: $("scope").value,
+      max_chars: Number($("maxChars").value || 400)
+    };
+    if ($("apiKey").value) body.api_key = $("apiKey").value;
+    api("/api/v1/embed/config", { method: "POST", body: body }).then(function () {
+      $("configMsg").innerHTML = '<span class="ok">配置已保存</span>';
+      loadConfig();
+    }).catch(function (e) { $("configMsg").textContent = e.message; });
+  }
+
+  function test() {
+    $("configMsg").textContent = "测试中…";
+    api("/api/v1/embed/test", { method: "POST", body: {} }).then(function (d) {
+      $("configMsg").innerHTML = '<span class="ok">连接正常：' + d.model + '，维度 ' + d.dim +
+        '，可用模型 ' + d.models.length + ' 个</span>';
+    }).catch(function (e) { $("configMsg").textContent = e.message; });
+  }
+
+  function models() {
+    $("configMsg").textContent = "拉取模型列表中…";
+    api("/api/v1/embed/models").then(function (d) {
+      var sel = $("modelSelect");
+      sel.innerHTML = d.models.map(function (m) { return '<option value="' + m + '">' + m + '</option>'; }).join("");
+      $("configMsg").innerHTML = '<span class="ok">共 ' + d.models.length + " 个模型</span>";
+      if (!$("model").value && d.models.length) $("model").value = d.models[0];
+    }).catch(function (e) { $("configMsg").textContent = e.message; });
+  }
+
+  function renderStatus(s) {
+    $("stState").textContent = s.state;
+    $("stProgress").textContent = (s.done || 0) + " / " + (s.total || 0);
+    $("stModel").textContent = s.model || "-";
+    $("stDim").textContent = s.dim || (s.index && s.index.dim) || "-";
+    var pct = s.total ? Math.min(100, Math.round(s.done * 100 / s.total)) : (s.has_index ? 100 : 0);
+    $("bar").style.width = pct + "%";
+    $("btnBuild").disabled = s.state === "running";
+    $("btnCancel").disabled = s.state !== "running";
+    if (s.state === "error") $("buildMsg").textContent = s.error || "构建失败";
+    else if (s.state === "cancelled") $("buildMsg").textContent = "已取消（进度已保存，可继续）";
+    else $("buildMsg").textContent = "";
+    if (s.index) {
+      $("indexInfo").innerHTML = "<span>已有索引 <b>" + s.index.count + "</b> 条</span>" +
+        "<span>模型 <b>" + s.index.model + "</b></span>" +
+        "<span>维度 <b>" + s.index.dim + "</b></span>" +
+        "<span>文件 <b>" + (s.index_size_mb || 0) + " MB</b></span>" +
+        "<span>构建于 <b>" + (s.index.built_at || "") + "</b></span>";
+    } else {
+      $("indexInfo").innerHTML = "<span>还没有向量索引</span>";
+    }
+  }
+
+  function refresh() {
+    api("/api/v1/embed/status").then(function (s) {
+      renderStatus(s);
+      if (s.state === "running") {
+        clearTimeout(timer);
+        timer = setTimeout(refresh, 1200);
+      }
+    }).catch(function (e) { $("buildMsg").textContent = e.message; });
+  }
+
+  function build() {
+    var scope = $("scope").value;
+    $("buildMsg").textContent = "启动中…";
+    api("/api/v1/embed/build", { method: "POST", body: { scope: scope } }).then(function (s) {
+      renderStatus(s);
+      refresh();
+    }).catch(function (e) { $("buildMsg").textContent = e.message; });
+  }
+
+  function cancel() {
+    api("/api/v1/embed/cancel", { method: "POST", body: {} }).then(refresh).catch(function (e) {
+      $("buildMsg").textContent = e.message;
+    });
+  }
+
+  function search() {
+    var q = $("q").value.trim();
+    if (!q) return;
+    $("searchMsg").textContent = "搜索中…";
+    $("results").innerHTML = "";
+    api("/api/v1/semantic?q=" + encodeURIComponent(q) + "&limit=10").then(function (d) {
+      $("searchMsg").textContent = "";
+      if (!d.results.length) { $("searchMsg").textContent = "没有结果（索引是否已构建？）"; return; }
+      $("results").innerHTML = d.results.map(function (r) {
+        return '<a href="/#/p/' + r.id + '"><span>' + r.title + '</span>' +
+          '<span class="cat cat-' + catName(r.category) + '">' + catName(r.category) + "</span>" +
+          '<span class="score">' + r.score + "</span></a>";
+      }).join("");
+    }).catch(function (e) { $("searchMsg").textContent = e.message; });
+  }
+
+  $("btnSave").onclick = saveConfig;
+  $("btnTest").onclick = test;
+  $("btnModels").onclick = models;
+  $("btnBuild").onclick = build;
+  $("btnCancel").onclick = cancel;
+  $("btnRefresh").onclick = refresh;
+  $("btnSearch").onclick = search;
+  $("q").addEventListener("keydown", function (e) { if (e.key === "Enter") search(); });
+  $("modelSelect").onchange = function () { if (this.value) $("model").value = this.value; };
+
+  var themeBtn = $("themeBtn");
+  var saved = localStorage.getItem("dbw-theme");
+  if (saved) document.documentElement.setAttribute("data-theme", saved);
+  themeBtn.onclick = function () {
+    var cur = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", cur);
+    localStorage.setItem("dbw-theme", cur);
+  };
+
+  loadConfig();
+  refresh();
+})();
+</script>
+</body>
+</html>

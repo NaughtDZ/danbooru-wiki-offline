@@ -22,6 +22,11 @@ import webbrowser
 import difflib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+try:
+    import embed as embed_mod
+except Exception:  # noqa: BLE001
+    embed_mod = None
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SITE = os.path.join(ROOT, "site")
 DB_PATH = os.path.join(SITE, "data", "wiki.db")
@@ -614,6 +619,22 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.api_categories()
             if path == "/api/v1/concept":
                 return self.api_concept(qs)
+            if path == "/api/v1/embed/status":
+                return self.api_embed_status()
+            if path == "/api/v1/embed/config":
+                if self.command == "POST":
+                    return self.api_embed_config_save()
+                return self.api_embed_config()
+            if path == "/api/v1/embed/test" and self.command == "POST":
+                return self.api_embed_test()
+            if path == "/api/v1/embed/models":
+                return self.api_embed_models()
+            if path == "/api/v1/embed/build" and self.command == "POST":
+                return self.api_embed_build()
+            if path == "/api/v1/embed/cancel" and self.command == "POST":
+                return self.api_embed_cancel()
+            if path == "/api/v1/semantic":
+                return self.api_semantic(qs)
             if path == "/api/v1/openapi.json":
                 return self.send_json(openapi_spec(self.base_url()))
             if path == "/api/v1/wiki/batch" and self.command == "POST":
@@ -810,6 +831,53 @@ class Handler(SimpleHTTPRequestHandler):
                 "results": results,
             }
         )
+
+    def need_embed(self):
+        if embed_mod is None:
+            raise RuntimeError("embedding module unavailable; run: uv pip install numpy")
+        return embed_mod
+
+    def api_embed_status(self):
+        self.send_json(self.need_embed().status())
+
+    def api_embed_config(self):
+        self.send_json(self.need_embed().public_config())
+
+    def api_embed_config_save(self):
+        data = self.read_json()
+        self.need_embed().save_config(data)
+        self.send_json({"ok": True, **self.need_embed().public_config()})
+
+    def api_embed_models(self):
+        self.send_json({"models": self.need_embed().list_models()})
+
+    def api_embed_test(self):
+        data = self.read_json()
+        mod = self.need_embed()
+        cfg = mod.load_config()
+        for key in ("base_url", "api_key", "model"):
+            if data.get(key):
+                cfg[key] = data[key]
+        models = mod.list_models(cfg)
+        vec = mod.embed_texts(cfg, ["test"])
+        self.send_json({"ok": True, "model": cfg["model"], "dim": len(vec[0]), "models": models})
+
+    def api_embed_build(self):
+        data = self.read_json()
+        limit = data.get("limit")
+        status = self.need_embed().start_build(scope=data.get("scope"), limit=int(limit) if limit else None)
+        self.send_json(status)
+
+    def api_embed_cancel(self):
+        self.send_json(self.need_embed().cancel_build())
+
+    def api_semantic(self, qs):
+        query = self.arg(qs, "q").strip()
+        if not query:
+            raise ValueError("missing q")
+        limit = max(1, min(int(self.arg(qs, "limit", "10") or 10), 50))
+        category = category_from_arg(self.arg(qs, "category"))
+        self.send_json(self.need_embed().semantic_search(query, limit, category))
 
     def api_search(self, qs):
         query = self.arg(qs, "q").strip()
