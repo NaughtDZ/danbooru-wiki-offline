@@ -118,6 +118,10 @@ uv pip install --python .venv\\Scripts\\python.exe numpy
 - 向量文件 `site/data/embeddings.npy` / `embeddings_ids.npy` / `embeddings_meta.json`
 - 中断后再次点「开始向量化」会从上次进度继续
 - 全量 29 万条会很久；默认只索引 character + copyright
+- **增量构建**：索引带 `site/data/embeddings_hashes.npy` 文本指纹。
+  「扫描差异」显示新增 / 更新 / 复用 / 移除，「增量构建」只嵌入新增和变更的词条；
+  「全量重建」从零开始。wiki 更新后通常只需重嵌变化的部分
+- 旧索引没有 hash 基线时，首次「扫描差异」会自动按当前 DB 文本补算基线（之后增量生效）
 - 「重排（可选）」：向量召回前 N 条后，调 Cohere / Jina 风格的 `POST /rerank`
   （`{model, query, documents, top_n}`）重排；LM Studio 若没有该端点会提示不可用并回退到向量排序
 - **Hybrid 检索**（默认开启）：向量候选 + concept FTS 候选合并，FTS 命中按排名加 bonus，

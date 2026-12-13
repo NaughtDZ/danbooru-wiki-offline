@@ -286,7 +286,9 @@ print(call("/prompt/check", {"tags": ["1girl", "blie_eyes"]}))</pre>
 }</pre>
         <p style="color:var(--text-faint);font-size:13px;margin-top:10px">
           配套端点：<code>GET /api/v1/embed/status</code>（进度/索引信息）、
-          <code>POST /api/v1/embed/build</code>（手动构建）、
+          <code>POST /api/v1/embed/scan</code>（增量差异）、
+          <code>POST /api/v1/embed/bootstrap</code>（补 hash 基线）、
+          <code>POST /api/v1/embed/build</code>（手动构建，body 可带 <code>mode=incremental|full</code>）、
           <code>POST /api/v1/embed/test</code>（测试连接）、
           <code>GET/POST /api/v1/embed/config</code>（读/写配置）。
         </p>

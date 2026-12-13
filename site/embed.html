@@ -112,14 +112,18 @@
     <div class="status" id="statusLine">
       <span>状态 <b id="stState">-</b></span>
       <span>进度 <b id="stProgress">-</b></span>
+      <span>模式 <b id="stMode">-</b></span>
       <span>模型 <b id="stModel">-</b></span>
       <span>维度 <b id="stDim">-</b></span>
     </div>
+    <div id="diffInfo" class="status" style="margin-top:8px"></div>
     <div class="bar"><i id="bar"></i></div>
     <div id="indexInfo" class="status" style="margin-bottom:10px"></div>
     <div id="buildMsg" class="err"></div>
     <div class="actions">
-      <button class="btn primary" id="btnBuild">开始向量化</button>
+      <button class="btn" id="btnScan">扫描差异</button>
+      <button class="btn primary" id="btnBuildInc">增量构建</button>
+      <button class="btn" id="btnBuildFull">全量重建</button>
       <button class="btn danger" id="btnCancel" disabled>取消</button>
       <button class="btn" id="btnRefresh">刷新状态</button>
     </div>
@@ -227,12 +231,21 @@
   function renderStatus(s) {
     $("stState").textContent = s.state;
     $("stProgress").textContent = (s.done || 0) + " / " + (s.total || 0);
+    $("stMode").textContent = s.mode || "-";
     $("stModel").textContent = s.model || "-";
     $("stDim").textContent = s.dim || (s.index && s.index.dim) || "-";
     var pct = s.total ? Math.min(100, Math.round(s.done * 100 / s.total)) : (s.has_index ? 100 : 0);
     $("bar").style.width = pct + "%";
-    $("btnBuild").disabled = s.state === "running";
+    $("btnBuildInc").disabled = s.state === "running";
+    $("btnBuildFull").disabled = s.state === "running";
     $("btnCancel").disabled = s.state !== "running";
+    if (s.diff && (s.diff.new || s.diff.changed || s.diff.removed || s.diff.same)) {
+      $("diffInfo").innerHTML =
+        "<span>新增 <b>" + (s.diff.new || 0) + "</b></span>" +
+        "<span>更新 <b>" + (s.diff.changed || 0) + "</b></span>" +
+        "<span>复用 <b>" + (s.diff.same || 0) + "</b></span>" +
+        "<span>移除 <b>" + (s.diff.removed || 0) + "</b></span>";
+    }
     if (s.state === "error") $("buildMsg").textContent = s.error || "构建失败";
     else if (s.state === "cancelled") $("buildMsg").textContent = "已取消（进度已保存，可继续）";
     else $("buildMsg").textContent = "";
@@ -257,12 +270,31 @@
     }).catch(function (e) { $("buildMsg").textContent = e.message; });
   }
 
-  function build() {
-    var scope = $("scope").value;
+  function build(mode) {
     $("buildMsg").textContent = "启动中…";
-    api("/api/v1/embed/build", { method: "POST", body: { scope: scope } }).then(function (s) {
+    api("/api/v1/embed/build", {
+      method: "POST",
+      body: { scope: $("scope").value, mode: mode }
+    }).then(function (s) {
       renderStatus(s);
       refresh();
+    }).catch(function (e) { $("buildMsg").textContent = e.message; });
+  }
+
+  function scanDiff() {
+    $("buildMsg").textContent = "扫描中…";
+    api("/api/v1/embed/scan", { method: "POST", body: { scope: $("scope").value } }).then(function (d) {
+      $("diffInfo").innerHTML =
+        "<span>当前 <b>" + d.current + "</b> 条</span>" +
+        "<span>新增 <b>" + d.new + "</b></span>" +
+        "<span>更新 <b>" + d.changed + "</b></span>" +
+        "<span>复用 <b>" + d.same + "</b></span>" +
+        "<span>移除 <b>" + d.removed + "</b></span>";
+      if (d.requires_full) {
+        $("buildMsg").textContent = "需要先全量重建一次：" + d.reason;
+      } else {
+        $("buildMsg").textContent = "";
+      }
     }).catch(function (e) { $("buildMsg").textContent = e.message; });
   }
 
@@ -300,7 +332,9 @@
   $("btnSave").onclick = saveConfig;
   $("btnTest").onclick = test;
   $("btnModels").onclick = models;
-  $("btnBuild").onclick = build;
+  $("btnScan").onclick = scanDiff;
+  $("btnBuildInc").onclick = function () { build("incremental"); };
+  $("btnBuildFull").onclick = function () { build("full"); };
   $("btnCancel").onclick = cancel;
   $("btnRefresh").onclick = refresh;
   $("btnSearch").onclick = search;

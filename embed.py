@@ -8,6 +8,7 @@ an embedding server.
 """
 import json
 import gc
+import hashlib
 import os
 import re
 import sqlite3
@@ -29,6 +30,7 @@ DB_PATH = os.path.join(DATA, "wiki.db")
 CONFIG_PATH = os.path.join(ROOT, "config.json")
 VEC_PATH = os.path.join(DATA, "embeddings.npy")
 IDS_PATH = os.path.join(DATA, "embeddings_ids.npy")
+HASH_PATH = os.path.join(DATA, "embeddings_hashes.npy")
 META_PATH = os.path.join(DATA, "embeddings_meta.json")
 PART_PATH = os.path.join(DATA, "embeddings_part.npz")
 
@@ -254,6 +256,18 @@ def _scope_ids(scope):
     return ids or None
 
 
+def _text_hash(text):
+    return int.from_bytes(
+        hashlib.blake2b(text.encode("utf-8"), digest_size=8).digest(), "big", signed=False
+    )
+
+
+def _row_text(title, aliases, body, cfg):
+    aliases = (aliases or "").replace("\n", ", ")
+    summary = _body_text(body, cfg.get("max_chars", 400))
+    return " | ".join(x for x in (title, aliases, summary) if x)
+
+
 def _load_rows(scope, limit=None):
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -274,28 +288,32 @@ def _load_rows(scope, limit=None):
     out = []
     cfg = load_config()
     for r in rows:
-        aliases = (r["aliases"] or "").replace("\n", ", ")
-        summary = _body_text(r["body"], cfg.get("max_chars", 400))
-        text = " | ".join(x for x in (r["title"], aliases, summary) if x)
-        out.append((r["id"], text))
+        text = _row_text(r["title"], r["aliases"], r["body"], cfg)
+        out.append((r["id"], text, _text_hash(text)))
     return out
 
 
-def _save_part(vectors):
+def _normalize_vec(vec):
+    arr = np.asarray(vec, dtype=np.float32)
+    norm = float(np.linalg.norm(arr))
+    if norm > 0:
+        arr = arr / norm
+    return arr.astype(np.float16)
+
+
+def _save_part(new_map):
+    ids = np.asarray(list(new_map.keys()), dtype=np.int64)
+    vecs = np.asarray(list(new_map.values()), dtype=np.float16)
     tmp = PART_PATH + ".tmp.npz"
-    np.savez(tmp, vectors=np.asarray(vectors, dtype=np.float16), done=len(vectors))
+    np.savez(tmp, ids=ids, vectors=vecs)
     _replace_retry(tmp, PART_PATH)
 
 
-def _save_final(rows, vectors, cfg):
+def _save_final(rows, mat16, cfg, diff=None):
     _release_cache()
-    mat = np.asarray(vectors, dtype=np.float32)
-    norms = np.linalg.norm(mat, axis=1, keepdims=True)
-    norms[norms == 0] = 1.0
-    mat = mat / norms
-    mat16 = mat.astype(np.float16)
-    ids = np.asarray([pid for pid, _ in rows], dtype=np.int64)
-    for path, arr in ((VEC_PATH, mat16), (IDS_PATH, ids)):
+    ids = np.asarray([pid for pid, _t, _h in rows], dtype=np.int64)
+    hashes = np.asarray([h for _pid, _t, h in rows], dtype=np.uint64)
+    for path, arr in ((VEC_PATH, mat16), (IDS_PATH, ids), (HASH_PATH, hashes)):
         tmp = path + ".tmp.npy"
         np.save(tmp, arr)
         _replace_retry(tmp, path)
@@ -306,6 +324,8 @@ def _save_final(rows, vectors, cfg):
         "count": int(mat16.shape[0]),
         "scope": cfg.get("scope", ""),
         "normalized": True,
+        "has_hashes": True,
+        "diff": diff or {},
         "built_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
     tmp = META_PATH + ".tmp"
@@ -317,37 +337,147 @@ def _save_final(rows, vectors, cfg):
     return meta
 
 
+def _diff(rows, cfg):
+    """Compare current rows with the on-disk index; returns (reuse, diff)."""
+    if not (os.path.exists(VEC_PATH) and os.path.exists(IDS_PATH) and os.path.exists(HASH_PATH)):
+        return {}, {"requires_full": True, "reason": "旧索引没有 hash 基线"}
+    try:
+        with open(META_PATH, encoding="utf-8") as fh:
+            meta = json.load(fh)
+    except Exception:  # noqa: BLE001
+        return {}, {"requires_full": True, "reason": "索引 meta 读取失败"}
+    if meta.get("model") != cfg["model"]:
+        return {}, {"requires_full": True, "reason": "索引模型与当前配置不一致"}
+    old_ids = np.load(IDS_PATH)
+    old_hashes = np.load(HASH_PATH)
+    old_map = {int(pid): i for i, pid in enumerate(old_ids)}
+    old_hash = {int(pid): int(h) for pid, h in zip(old_ids, old_hashes)}
+    reuse = {}
+    diff = {"new": 0, "changed": 0, "same": 0, "removed": 0, "requires_full": False}
+    current = set()
+    for pid, _text, h in rows:
+        current.add(pid)
+        if pid not in old_map:
+            diff["new"] += 1
+        elif old_hash.get(pid) != h:
+            diff["changed"] += 1
+        else:
+            diff["same"] += 1
+            reuse[pid] = old_map[pid]
+    diff["removed"] = sum(1 for pid in old_map if pid not in current)
+    return reuse, diff
+
+
+def scan(scope=None, limit=None):
+    if np is None:
+        raise RuntimeError("numpy is not installed")
+    cfg = load_config()
+    if scope:
+        cfg["scope"] = scope
+    if not os.path.exists(HASH_PATH) and os.path.exists(VEC_PATH) and os.path.exists(IDS_PATH):
+        try:
+            bootstrap_hashes()
+        except Exception:  # noqa: BLE001
+            pass
+    rows = _load_rows(cfg.get("scope", ""), limit)
+    _reuse, diff = _diff(rows, cfg)
+    return {
+        "scope": cfg.get("scope", ""),
+        "current": len(rows),
+        "baseline": not diff.get("requires_full"),
+        "requires_full": bool(diff.get("requires_full")),
+        "reason": diff.get("reason", ""),
+        "new": diff.get("new", 0),
+        "changed": diff.get("changed", 0),
+        "same": diff.get("same", 0),
+        "removed": diff.get("removed", 0),
+    }
+
+
+def bootstrap_hashes():
+    """Build a hash baseline for an index created before hashes existed."""
+    if np is None:
+        raise RuntimeError("numpy is not installed")
+    if not (os.path.exists(VEC_PATH) and os.path.exists(IDS_PATH)):
+        raise RuntimeError("no index to bootstrap")
+    ids = np.load(IDS_PATH)
+    if os.path.exists(HASH_PATH):
+        return {"ok": True, "bootstrapped": False, "count": int(len(ids))}
+    cfg = load_config()
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        rows = conn.execute("SELECT id,title,aliases,body FROM pages").fetchall()
+    finally:
+        conn.close()
+    by_id = {int(r[0]): (r[1], r[2], r[3]) for r in rows}
+    hashes = np.empty(len(ids), dtype=np.uint64)
+    missing = 0
+    for i, pid in enumerate(ids):
+        data = by_id.get(int(pid))
+        if data is None:
+            hashes[i] = 0
+            missing += 1
+            continue
+        hashes[i] = _text_hash(_row_text(data[0], data[1], data[2], cfg))
+    tmp = HASH_PATH + ".tmp.npy"
+    np.save(tmp, hashes)
+    _replace_retry(tmp, HASH_PATH)
+    try:
+        with open(META_PATH, encoding="utf-8") as fh:
+            meta = json.load(fh)
+        meta["has_hashes"] = True
+        with open(META_PATH + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump(meta, fh, ensure_ascii=False, indent=2)
+        _replace_retry(META_PATH + ".tmp", META_PATH)
+    except Exception:  # noqa: BLE001
+        pass
+    return {"ok": True, "bootstrapped": True, "count": int(len(ids)), "missing": missing}
+
+
 def _set_state(**kw):
     with _lock:
         _state.update(kw)
 
 
-def _run_build(cfg, scope, limit):
+def _run_build(cfg, scope, limit, mode="incremental"):
     try:
         rows = _load_rows(scope, limit)
         model = cfg["model"]
-        vectors = []
+        reuse = {}
+        diff = {}
+        if mode == "incremental":
+            reuse, diff = _diff(rows, cfg)
+            if diff.get("requires_full"):
+                reuse = {}
+                mode = "full"
+        todo = [r for r in rows if r[0] not in reuse]
+        total = len(todo)
+        _set_state(state="running", total=total, done=0, failed=0, model=model,
+                   scope=scope, started_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                   error=None, mode=mode, diff=diff)
+        new_map = {}
+        todo_ids = {pid for pid, _t, _h in todo}
         if os.path.exists(PART_PATH):
             try:
                 part = np.load(PART_PATH)
-                done = int(part["done"])
-                if done <= len(rows):
-                    vectors = list(part["vectors"].astype(np.float32))
+                if "ids" in part:
+                    for pid, vec in zip(part["ids"], part["vectors"]):
+                        pid = int(pid)
+                        if pid in todo_ids:
+                            new_map[pid] = np.asarray(vec, dtype=np.float16)
             except Exception:  # noqa: BLE001
-                vectors = []
-        total = len(rows)
-        _set_state(state="running", total=total, done=len(vectors), failed=0, model=model,
-                   scope=scope, started_at=time.strftime("%Y-%m-%dT%H:%M:%S"), error=None)
+                new_map = {}
+        pending = [r for r in todo if r[0] not in new_map]
+        _set_state(done=len(new_map))
         batch_size = max(1, int(cfg.get("batch_size") or 32))
-        dim = 0
-        idx = len(vectors)
-        while idx < total:
+        dim = len(next(iter(new_map.values()))) if new_map else 0
+        for start in range(0, len(pending), batch_size):
             if _cancel.is_set():
-                _save_part(vectors)
+                _save_part(new_map)
                 _set_state(state="cancelled", finished_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
                 return
-            batch = rows[idx: idx + batch_size]
-            texts = [t for _, t in batch]
+            batch = pending[start:start + batch_size]
+            texts = [t for _, t, _ in batch]
             vecs = None
             last_err = None
             for attempt in range(3):
@@ -358,27 +488,39 @@ def _run_build(cfg, scope, limit):
                     last_err = str(exc)
                     time.sleep(1 + attempt)
             if vecs is None:
-                _save_part(vectors)
+                _save_part(new_map)
                 _set_state(state="error", error=last_err or "embedding failed")
                 return
-            vectors.extend(vecs)
-            idx += len(batch)
-            if vecs:
-                dim = len(vecs[0])
-            _set_state(done=len(vectors), dim=dim)
-            if (idx // batch_size) % 20 == 0:
-                _save_part(vectors)
-        if not vectors:
+            for (pid, _t, _h), vec in zip(batch, vecs):
+                normalized = _normalize_vec(vec)
+                new_map[pid] = normalized
+                dim = normalized.shape[0]
+            _set_state(done=len(new_map), dim=dim)
+            if (start // batch_size) % 20 == 0:
+                _save_part(new_map)
+        if not new_map and not reuse:
             _set_state(state="error", error="no rows selected")
             return
-        meta = _save_final(rows, vectors, cfg)
+        old_vectors = np.load(VEC_PATH, mmap_mode="r") if reuse else None
+        if dim == 0 and old_vectors is not None:
+            dim = int(old_vectors.shape[1])
+        mat = np.empty((len(rows), dim), dtype=np.float16)
+        for i, (pid, _t, _h) in enumerate(rows):
+            if pid in reuse:
+                mat[i] = old_vectors[reuse[pid]]
+            else:
+                mat[i] = new_map[pid]
+        if old_vectors is not None:
+            del old_vectors
+            gc.collect()
+        meta = _save_final(rows, mat, cfg, diff)
         _set_state(state="done", done=meta["count"], total=meta["count"], dim=meta["dim"],
                    finished_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
     except Exception as exc:  # noqa: BLE001
         _set_state(state="error", error=str(exc))
 
 
-def start_build(scope=None, limit=None):
+def start_build(scope=None, limit=None, mode="incremental"):
     global _thread
     if np is None:
         raise RuntimeError("numpy is not installed; run: uv pip install numpy")
@@ -389,7 +531,9 @@ def start_build(scope=None, limit=None):
     if scope:
         cfg["scope"] = scope
     _cancel.clear()
-    _thread = threading.Thread(target=_run_build, args=(cfg, cfg.get("scope", ""), limit), daemon=True)
+    _thread = threading.Thread(
+        target=_run_build, args=(cfg, cfg.get("scope", ""), limit, mode), daemon=True
+    )
     _thread.start()
     return status()
 
@@ -403,6 +547,7 @@ def status():
     with _lock:
         data = dict(_state)
     data["has_index"] = os.path.exists(VEC_PATH) and os.path.exists(IDS_PATH)
+    data["has_hashes"] = os.path.exists(HASH_PATH)
     data["numpy"] = np is not None
     if data["has_index"]:
         try:
@@ -627,4 +772,3 @@ def semantic_search(query, limit=10, category=None, rerank=None, hybrid=None):
         "hybrid": hybrid_meta,
         "rerank": rerank_meta,
     }
-

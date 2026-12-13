@@ -585,6 +585,10 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.api_embed_models()
             if path == "/api/v1/embed/build" and self.command == "POST":
                 return self.api_embed_build()
+            if path == "/api/v1/embed/scan" and self.command == "POST":
+                return self.api_embed_scan()
+            if path == "/api/v1/embed/bootstrap" and self.command == "POST":
+                return self.api_embed_bootstrap()
             if path == "/api/v1/embed/cancel" and self.command == "POST":
                 return self.api_embed_cancel()
             if path == "/api/v1/semantic":
@@ -819,8 +823,21 @@ class Handler(SimpleHTTPRequestHandler):
     def api_embed_build(self):
         data = self.read_json()
         limit = data.get("limit")
-        status = self.need_embed().start_build(scope=data.get("scope"), limit=int(limit) if limit else None)
+        mode = (data.get("mode") or "incremental").strip().lower()
+        status = self.need_embed().start_build(
+            scope=data.get("scope"), limit=int(limit) if limit else None, mode=mode
+        )
         self.send_json(status)
+
+    def api_embed_scan(self):
+        data = self.read_json()
+        limit = data.get("limit")
+        self.send_json(
+            self.need_embed().scan(scope=data.get("scope"), limit=int(limit) if limit else None)
+        )
+
+    def api_embed_bootstrap(self):
+        self.send_json(self.need_embed().bootstrap_hashes())
 
     def api_embed_cancel(self):
         self.send_json(self.need_embed().cancel_build())
