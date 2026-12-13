@@ -75,6 +75,22 @@
 
   function num(n) { return Number(n || 0).toLocaleString("en-US"); }
 
+  var CAT_NAMES = { 0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "meta" };
+  var QUALITY_TAGS = new Set([
+    "highres", "absurdres", "incredibly_absurdres", "very_highres", "lowres", "masterpiece", "best_quality",
+    "good_quality", "normal_quality", "low_quality", "worst_quality", "great_quality",
+    "amazing_quality", "ultra_quality", "high_quality", "wallpaper", "official_art",
+    "game_cg", "promotional_art"
+  ]);
+
+  function catBadge(title, categoryId) {
+    var isQuality = QUALITY_TAGS.has(String(title || "").toLowerCase());
+    var name = categoryId == null ? "unknown" : (CAT_NAMES[categoryId] || "unknown");
+    var label = isQuality ? "quality" : name;
+    var cls = isQuality ? "quality" : name;
+    return '<span class="cat cat-' + cls + '">' + label + "</span>";
+  }
+
   function setHash(hash) {
     if (("#" + hash) === location.hash) route();
     else location.hash = hash;
@@ -262,7 +278,10 @@
     hits.sort(function (x, y) { return y[0] - x[0] || x[1] - y[1]; });
     return hits.slice(0, limit).map(function (h) {
       var row = index[h[1]];
-      return { id: row[0], title: row[1], aliases: row[2] || "", pos: h[1], score: h[0] };
+      return {
+        id: row[0], title: row[1], aliases: row[2] || "",
+        category: row[3] == null ? null : row[3], pos: h[1], score: h[0]
+      };
     });
   }
 
@@ -286,7 +305,7 @@
         el.innerHTML = '<h2 class="section-title">全文命中 <span class="count-pill">' + results.length + "</span></h2>" +
           '<div class="result-list">' + results.map(function (r) {
             return '<a class="result" href="#/p/' + r.id + '">' +
-              '<span class="r-title">' + esc(r.title) + "</span>" +
+              '<span class="r-title">' + esc(r.title) + "</span>" + catBadge(r.title, r.category_id) +
               '<span class="r-meta">' + esc(fmtDate(r.updated_at)) + "</span>" +
               '<div class="r-body">' + (r.snippet || "") + "</div></a>";
           }).join("") + "</div>";
@@ -318,7 +337,7 @@
             var names = r.aliases ? r.aliases.split("\n") : [];
             var shown = names.slice(0, 5).join(" · ") + (names.length > 5 ? " …" : "");
             return '<a class="result" href="#/p/' + r.id + '">' +
-              '<span class="r-title">' + esc(r.title) + "</span>" +
+              '<span class="r-title">' + esc(r.title) + "</span>" + catBadge(r.title, r.category) +
               (names.length ? '<div class="r-body">' + esc(shown) + "</div>" : "") +
               "</a>";
           }).join("") + "</div>"
@@ -373,6 +392,8 @@
 
   function drawPage(page, pos) {
     var id = page[0], title = page[1], body = page[2] || "", aliases = page[3] || [], updated = page[4] || "";
+    var category = page[5] == null ? null : page[5];
+    var postCount = page[6] || 0;
     document.title = title + " · Danbooru Wiki";
     var ctx = { toc: [], links: [] };
     var html = renderDText(body, ctx);
@@ -401,7 +422,8 @@
             '<div class="crumb"><a href="#/">首页</a><span>/</span><a href="#/search?q=' + encodeURIComponent(title) + '">词条</a></div>' +
             '<h1 class="wiki-title">' + esc(title) + "</h1>" +
             '<div class="wiki-sub">' +
-              "<span>ID " + id + "</span><i class=\"dot\"></i>" +
+              "<span>" + catBadge(title, category) + "</span><i class=\"dot\"></i>" +
+              "<span>" + num(postCount) + " posts</span><i class=\"dot\"></i>" +
               "<span>更新于 " + esc(fmtDate(updated)) + "</span><i class=\"dot\"></i>" +
               "<span>" + num(body.length) + " 字符</span>" +
             "</div>" +

@@ -21,11 +21,23 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "_tmp", "wiki.jsonl")
 INC_DIR = os.path.join(ROOT, "_tmp", "inc")
+TAG_META_PATH = os.path.join(ROOT, "_tmp", "tag_meta.json")
 SITE = os.path.join(ROOT, "site")
 DATA = os.path.join(SITE, "data")
 
 SHARD_SIZE = 1000
 SNAPSHOT = "2026-06-01"
+CATEGORY_NAMES = {0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "meta"}
+
+
+def load_tag_meta():
+    if not os.path.exists(TAG_META_PATH):
+        print(f"note: {TAG_META_PATH} not found, categories will be empty", flush=True)
+        return {}
+    with open(TAG_META_PATH, encoding="utf-8") as fh:
+        data = json.load(fh)
+    print(f"loaded tag metadata for {len(data)} tags", flush=True)
+    return data
 
 
 def load_pages(skip_inc=False):
@@ -80,6 +92,8 @@ def build_site(pages, with_fts=True):
 
     pages.sort(key=lambda p: (p.get("title") or "").casefold())
     count = len(pages)
+    tag_meta = load_tag_meta()
+    category_counts = {}
 
     print(f"writing {count} entries in shards of {SHARD_SIZE} ...", flush=True)
     index = []
@@ -90,8 +104,11 @@ def build_site(pages, with_fts=True):
             title = p.get("title") or ""
             aliases = [a for a in (p.get("other_names") or []) if a]
             body = clean_text(p.get("body"))
-            rows.append([p["id"], title, body, aliases, p.get("updated_at") or ""])
-            index.append([p["id"], title, "\n".join(aliases)])
+            cat, post_count, deprecated = tag_meta.get(title, [None, 0, 0])
+            rows.append([p["id"], title, body, aliases, p.get("updated_at") or "", cat, post_count])
+            index.append([p["id"], title, "\n".join(aliases), cat])
+            if cat is not None:
+                category_counts[cat] = category_counts.get(cat, 0) + 1
         write_json(os.path.join(pages_dir, f"{start // SHARD_SIZE:04d}.json"), rows)
 
     print("writing index.json ...", flush=True)
@@ -99,7 +116,7 @@ def build_site(pages, with_fts=True):
 
     # letter buckets for the browse view
     letters = {}
-    for pos, (pid, title, aliases) in enumerate(index):
+    for pos, (pid, title, aliases, category) in enumerate(index):
         ch = title[0].upper() if title else "#"
         key = ch if ch.isascii() and ch.isalnum() else "#"
         bucket = letters.setdefault(key, {"first": pos, "count": 0})
@@ -122,15 +139,19 @@ def build_site(pages, with_fts=True):
         "snapshot": SNAPSHOT,
         "letters": letter_list,
         "has_fts": with_fts,
+        "category_counts": {
+            CATEGORY_NAMES.get(k, str(k)): v for k, v in sorted(category_counts.items())
+        },
     }
     write_json(os.path.join(DATA, "meta.json"), meta, indent=2)
     write_json(os.path.join(DATA, "help.json"), [[p["id"], p["title"]] for p in pages if (p.get("title") or "").startswith("help:")])
 
     if with_fts:
-        build_fts(pages)
+        build_fts(pages, tag_meta)
 
 
-def build_fts(pages):
+def build_fts(pages, tag_meta=None):
+    tag_meta = tag_meta or {}
     db_path = os.path.join(DATA, "wiki.db")
     if os.path.exists(db_path):
         os.remove(db_path)
@@ -146,33 +167,40 @@ def build_fts(pages):
             title TEXT NOT NULL,
             aliases TEXT NOT NULL DEFAULT '',
             body TEXT NOT NULL DEFAULT '',
-            updated_at TEXT NOT NULL DEFAULT ''
+            updated_at TEXT NOT NULL DEFAULT '',
+            category INTEGER,
+            post_count INTEGER NOT NULL DEFAULT 0
         );
         CREATE VIRTUAL TABLE pages_fts USING fts5(
             title, aliases, body,
             tokenize='unicode61 remove_diacritics 2'
         );
-        CREATE TABLE titles(id INTEGER PRIMARY KEY, title TEXT NOT NULL, title_lower TEXT NOT NULL);
+        CREATE TABLE titles(id INTEGER PRIMARY KEY, title TEXT NOT NULL, title_lower TEXT NOT NULL, category INTEGER);
         CREATE TABLE alias_map(alias TEXT NOT NULL, id INTEGER NOT NULL);
         """
     )
     rows = []
     fts_rows = []
+    title_rows = []
     for p in pages:
         title = p.get("title") or ""
         aliases = "\n".join(a for a in (p.get("other_names") or []) if a)
         body = clean_text(p.get("body"))
-        rows.append((p["id"], title, aliases, body, p.get("updated_at") or ""))
+        cat, post_count, _deprecated = tag_meta.get(title, [None, 0, 0])
+        rows.append((p["id"], title, aliases, body, p.get("updated_at") or "", cat, post_count))
         fts_rows.append((p["id"], title, aliases, body))
-    conn.executemany("INSERT INTO pages(id,title,aliases,body,updated_at) VALUES(?,?,?,?,?)", rows)
+        title_rows.append((p["id"], title, title.lower(), cat))
+    conn.executemany(
+        "INSERT INTO pages(id,title,aliases,body,updated_at,category,post_count) VALUES(?,?,?,?,?,?,?)",
+        rows,
+    )
     conn.executemany("INSERT INTO pages_fts(rowid,title,aliases,body) VALUES(?,?,?,?)", fts_rows)
-    title_rows = [(p["id"], p.get("title") or "", (p.get("title") or "").lower()) for p in pages]
     alias_rows = []
     for p in pages:
         for alias in p.get("other_names") or []:
             if alias:
                 alias_rows.append((alias.lower(), p["id"]))
-    conn.executemany("INSERT INTO titles(id,title,title_lower) VALUES(?,?,?)", title_rows)
+    conn.executemany("INSERT INTO titles(id,title,title_lower,category) VALUES(?,?,?,?)", title_rows)
     conn.executemany("INSERT INTO alias_map(alias,id) VALUES(?,?)", alias_rows)
     conn.execute("CREATE INDEX idx_titles_lower ON titles(title_lower)")
     conn.execute("CREATE INDEX idx_alias_map ON alias_map(alias)")

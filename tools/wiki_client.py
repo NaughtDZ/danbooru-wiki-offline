@@ -110,7 +110,10 @@ def cmd_resolve(args):
         print_json(data)
         return
     if data["found"]:
-        print(f"{data['input']} -> {data['canonical']} (#{data['id']}, matched_by={data['matched_by']})")
+        print(
+            f"{data['input']} -> {data['canonical']} (#{data['id']}, "
+            f"category={data.get('category', 'unknown')}, matched_by={data['matched_by']})"
+        )
         print("aliases: " + ", ".join(data.get("aliases", [])[:12]))
         if data.get("summary"):
             print("summary: " + data["summary"][:300])
@@ -147,7 +150,9 @@ def cmd_analyze(args):
             extra = ""
             if t.get("canonical") and t["canonical"] != t["tag"]:
                 extra = f" -> {t['canonical']}"
-            print(f"{mark} {t['tag']}{extra}  [{t['summary'][:110]}]")
+            cat = t.get("category", "unknown")
+            quality = " quality" if t.get("is_quality") else ""
+            print(f"{mark} {t['tag']}{extra}  ({cat}{quality})  [{t['summary'][:110]}]")
             if args.related and t.get("related"):
                 print("    related: " + ", ".join(r["title"] for r in t["related"][:12]))
         else:
@@ -164,7 +169,7 @@ def cmd_check(args):
     print(f"共 {data['count']} 个，存在 {data['found']}，未知 {data['unknown']}\n")
     for t in data["tags"]:
         if t["found"]:
-            print(f"✓ {t['tag']} -> {t['canonical']}")
+            print(f"✓ {t['tag']} -> {t['canonical']}  ({t.get('category', 'unknown')})")
         else:
             sugg = ", ".join(s["title"] for s in t.get("suggestions", [])) or "（无建议）"
             print(f"✗ {t['tag']}  建议: {sugg}")

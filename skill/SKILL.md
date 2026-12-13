@@ -37,6 +37,28 @@ $CLI  = "$WIKI\tools\wiki_client.py"
 
 `analyze` / `check` 支持 `(tag:1.2)`、`{tag}`、`[tag]`、`<lora:...>` 语法；`<...>` 会被标为 control，不查 wiki。
 
+`analyze` / `check` / `resolve` 的结果还会带 **Danbooru 分类**（`category` / `category_id` / `is_quality` / `post_count`），见下一节。
+
+## 2.5 标签分类（重要）
+
+wiki 已收录 Danbooru 官方 tag 分类，写提示词时按分类处理：
+
+| category | 含义 | 提示词里的用法 |
+|---|---|---|
+| `general`（0） | 外观、服装、动作、场景、构图 | 主体内容，占大多数 |
+| `artist`（1） | 画师 | 放末尾，或按模型语法写成 `by <artist>`；只留 1–2 个 |
+| `copyright`（3） | 作品 / 系列 | 和角色成对出现（如 `hatsune_miku, vocaloid`） |
+| `character`（4） | 角色 | 角色名 + 作品名；同名角色用 `character_(series)` 消歧 |
+| `meta`（5） | 元数据、质量、评级 | 质量标签置顶；`commentary` / `translation_request` / `bad_id` 等**不要**放进生图提示词 |
+| `quality`（金） | meta 中的质量子集（`is_quality=true`） | `highres` / `masterpiece` / `best_quality` 选 1–2 个放开头 |
+
+规则：
+
+- `category=meta` 且 `is_quality=false` 的 tag 默认**不写入**最终提示词。
+- 有 `character` 时尽量补一个 `copyright` 作品 tag，避免模型混淆。
+- `artist` 标签不要和通用风格标签（`watercolor_(medium)` 等）堆在一起，二选一。
+- 质量标签不要超过 2–3 个，`absurdres` 和 `highres` 通常二选一。
+
 ## 2. 五类任务的标准流程
 
 ### A. 查询 / 解释标签
@@ -55,8 +77,9 @@ $CLI  = "$WIKI\tools\wiki_client.py"
    - `canonical != tag` → 换成规范名（如 `twin tail` → `twintails`）。
    - `found:false` → 换 `suggestions` 或删除。
 2. 删除重复、近义重复（`long_hair` + `very_long_hair` 二选一）、互相冲突的 tag（第 4 节）。
-3. 按第 3 节重排顺序；给核心特征加权重 `(tag:1.1~1.3)`，不要超过 1.4。
-4. 输出前 `check` 一遍，并说明改了什么（规范名 / 删除 / 补充）。
+3. 按分类整理：`meta` 里非质量标签删除；`artist` 移到末尾；有 `character` 就补 `copyright`；`quality` 置顶。
+4. 按第 3 节重排顺序；给核心特征加权重 `(tag:1.1~1.3)`，不要超过 1.4。
+5. 输出前 `check` 一遍，并说明改了什么（规范名 / 删除 / 补充 / 分类调整）。
 
 ### D. 按要求扩写（用户给主题、角色、场景、风格）
 1. 从需求中抽**锚点**：角色/作品、服装、动作、场景、镜头、风格、画幅。

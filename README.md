@@ -19,6 +19,8 @@
 - **DText 渲染**：`[[内链]]`、`"文字":URL`、`h4#anchor.` 标题、多层列表、引用、代码块、`[expand]` 折叠、
   `[b]/[i]/[u]/[spoiler]`、`{{模板}}`、`!post #id` 等；站内链接可直接跳转
 - **词条页**：别名点选、自动目录、正文提及的相关标签、上一篇 / 下一篇、在线对照链接
+- **标签分类**：每条词条带 Danbooru 官方分类（general / artist / copyright / character / meta）与
+  `is_quality` 质量标记、`post_count`，搜索、API、Skill 都可用
 - **入口**：按首字母浏览、最近更新、随机词条（`R` 键）、91 篇帮助文档
 - 深色 / 浅色主题、移动端适配
 
@@ -112,6 +114,7 @@ Windows 双击 **`启动离线Wiki.bat`**（脚本会优先使用 `.venv\Scripts
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/v1/health` | 健康检查 + 数据规模 |
+| GET | `/api/v1/categories` | 分类统计 + 质量标签列表 |
 | GET | `/api/v1/wiki/{title}` | 取词条（标题 / 别名 / 数字 id），`?format=text` 直接拿纯文本 |
 | GET | `/api/v1/search?q=` | 标题 / 别名 / 全文搜索 |
 | GET | `/api/v1/resolve?name=` | 别名 / 拼写 → 规范 tag，找不到给相似建议 |
@@ -178,6 +181,8 @@ danbooru-wiki-offline/
   [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 发布，版权归原作者所有。
 - 基础快照：[`patvessel/danbooru-wiki-2606`](https://huggingface.co/datasets/patvessel/danbooru-wiki-2606)（2026-06-01）。
 - 增量：Danbooru 官方 `wiki_pages.json` API（`search[updated_at]=>2026-06-01`）。
+- 标签分类 / 帖子数：[`hlibr/danbooru-tag-metadata-snapshot`](https://huggingface.co/datasets/hlibr/danbooru-tag-metadata-snapshot)
+  （2026-04-08，171 万 tag，含 `category` / `post_count`）。
 - 本项目**代码**以 MIT 许可发布；**数据**不包含在本仓库的 Git 历史中，
   通过 Release 数据包或自行构建获得，使用时请遵守 CC BY-SA 4.0 与 Danbooru 的站点政策。
 

@@ -31,6 +31,16 @@ MARK_OPEN = "\x01"
 MARK_CLOSE = "\x02"
 MAX_POST_BYTES = 2 * 1024 * 1024
 
+CATEGORY_NAMES = {0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "meta"}
+CATEGORY_IDS = {name: cid for cid, name in CATEGORY_NAMES.items()}
+QUALITY_TAGS = {
+    "highres", "absurdres", "incredibly_absurdres", "very_highres", "lowres", "high_resolution", "4k", "8k",
+    "masterpiece", "best_quality", "good_quality", "normal_quality", "low_quality", "worst_quality",
+    "great_quality", "amazing_quality", "ultra_quality", "high_quality", "bad_quality",
+    "wallpaper", "official_art", "game_cg", "promotional_art", "illustration",
+    "screenshot", "scan", "upscaled", "ai-generated", "ai_assisted",
+}
+
 
 # --------------------------------------------------------------------------
 # DText helpers
@@ -256,8 +266,26 @@ def has_table(conn, name):
 
 def get_page(conn, pid):
     return conn.execute(
-        "SELECT id,title,aliases,body,updated_at FROM pages WHERE id=?", (pid,)
+        "SELECT * FROM pages WHERE id=?", (pid,)
     ).fetchone()
+
+
+def row_has(row, key):
+    try:
+        return key in row.keys()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def category_payload(row):
+    cid = row["category"] if row_has(row, "category") else None
+    post_count = row["post_count"] if row_has(row, "post_count") else 0
+    return {
+        "category_id": cid,
+        "category": CATEGORY_NAMES.get(cid, "unknown") if cid is not None else "unknown",
+        "post_count": post_count or 0,
+        "is_quality": (row["title"] or "").lower() in QUALITY_TAGS,
+    }
 
 
 def lookup(conn, name):
@@ -397,6 +425,7 @@ def page_payload(conn, row, include=None, base_url="", how=None):
         "url": base_url + "/#/p/" + str(row["id"]),
         "source_url": "https://danbooru.donmai.us/wiki_pages/" + urllib.parse.quote(row["title"]),
     }
+    payload.update(category_payload(row))
     if how:
         payload["matched_by"] = how
     if "summary" in include:
@@ -489,6 +518,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.api_random()
             if path == "/api/v1/stats":
                 return self.api_stats()
+            if path == "/api/v1/categories":
+                return self.api_categories()
             if path == "/api/v1/openapi.json":
                 return self.send_json(openapi_spec(self.base_url()))
             if path == "/api/v1/wiki/batch" and self.command == "POST":
@@ -576,12 +607,48 @@ class Handler(SimpleHTTPRequestHandler):
             }
         )
 
+    def api_categories(self):
+        counts = {}
+        try:
+            meta = json.load(open(META_PATH, encoding="utf-8"))
+            counts = meta.get("category_counts") or {}
+        except Exception:  # noqa: BLE001
+            pass
+        if not counts and os.path.exists(DB_PATH):
+            conn = open_db()
+            try:
+                rows = conn.execute(
+                    "SELECT category, COUNT(*) FROM pages GROUP BY category"
+                ).fetchall()
+                counts = {CATEGORY_NAMES.get(r[0], str(r[0])): r[1] for r in rows if r[0] is not None}
+            finally:
+                conn.close()
+        self.send_json(
+            {
+                "counts": counts,
+                "ids": {name: cid for cid, name in CATEGORY_NAMES.items()},
+                "quality_tags": sorted(QUALITY_TAGS),
+                "note": "category follows Danbooru: 0=general, 1=artist, 3=copyright, 4=character, 5=meta; quality tags are a subset of general.",
+            }
+        )
+
     def api_search(self, qs):
         query = self.arg(qs, "q").strip()
         limit = max(1, min(int(self.arg(qs, "limit", "20") or 20), 100))
         mode = (self.arg(qs, "mode", "auto") or "auto").lower()
         if mode not in ("auto", "title", "fulltext"):
             raise ValueError("mode must be auto, title or fulltext")
+        category = None
+        cat_raw = self.arg(qs, "category").strip().lower()
+        if cat_raw:
+            if cat_raw.isdigit():
+                category = int(cat_raw)
+            else:
+                category = CATEGORY_IDS.get(cat_raw)
+                if category is None:
+                    raise ValueError(
+                        "category must be general/artist/copyright/character/meta or 0/1/3/4/5"
+                    )
         if not query:
             self.send_json({"query": "", "mode": "empty", "results": []})
             return
@@ -593,11 +660,11 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             results = []
             if mode in ("auto", "title"):
-                results.extend(self.search_titles(conn, query, limit))
+                results.extend(self.search_titles(conn, query, limit, category))
             if mode == "fulltext" or (mode == "auto" and len(results) < limit):
                 wanted = limit if mode == "fulltext" else limit - len(results)
                 seen = {r["id"] for r in results}
-                for r in self.search_fulltext(conn, query, wanted + len(seen)):
+                for r in self.search_fulltext(conn, query, wanted + len(seen), category):
                     if r["id"] not in seen:
                         results.append(r)
                     if len(results) >= limit:
@@ -606,46 +673,50 @@ class Handler(SimpleHTTPRequestHandler):
             conn.close()
         self.send_json({"query": query, "mode": mode, "count": len(results), "results": results[:limit]})
 
-    def search_titles(self, conn, query, limit):
+    def search_titles(self, conn, query, limit, category=None):
         q = query.lower()
         like = "%" + q.replace("%", "\\%").replace("_", "\\_") + "%"
+        where = "(lower(title) LIKE ? ESCAPE '\\' OR lower(aliases) LIKE ? ESCAPE '\\')"
+        params = [like, like]
+        if category is not None:
+            where += " AND category = ?"
+            params.append(category)
+        params.extend([q, q + "%", limit])
         rows = conn.execute(
-            """
-            SELECT id,title,aliases,updated_at FROM pages
-            WHERE lower(title) LIKE ? ESCAPE '\\' OR lower(aliases) LIKE ? ESCAPE '\\'
-            ORDER BY CASE WHEN lower(title)=? THEN 0 WHEN lower(title) LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END,
-                     length(title)
-            LIMIT ?
-            """,
-            (like, like, q, q + "%", limit),
+            "SELECT id,title,aliases,updated_at,category,post_count FROM pages WHERE " + where
+            + " ORDER BY CASE WHEN lower(title)=? THEN 0"
+            + " WHEN lower(title) LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, length(title) LIMIT ?",
+            tuple(params),
         ).fetchall()
         out = []
         for r in rows:
             aliases = [a for a in (r["aliases"] or "").split("\n") if a]
-            out.append(
-                {
-                    "id": r["id"],
-                    "title": r["title"],
-                    "aliases": aliases[:8],
-                    "updated_at": r["updated_at"],
-                    "snippet": "",
-                    "match": "title",
-                }
-            )
+            entry = {
+                "id": r["id"],
+                "title": r["title"],
+                "aliases": aliases[:8],
+                "updated_at": r["updated_at"],
+                "snippet": "",
+                "match": "title",
+            }
+            entry.update(category_payload(r))
+            out.append(entry)
         return out
 
-    def search_fulltext(self, conn, query, limit):
+    def search_fulltext(self, conn, query, limit, category=None):
         out = []
         if CJK_RE.search(query):
             like = "%" + query.replace("%", "\\%").replace("_", "\\_") + "%"
+            where = "(title LIKE ? ESCAPE '\\' OR aliases LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')"
+            params = [like, like, like]
+            if category is not None:
+                where += " AND category = ?"
+                params.append(category)
+            params.extend([like, limit])
             rows = conn.execute(
-                """
-                SELECT id,title,aliases,updated_at,body FROM pages
-                WHERE title LIKE ? ESCAPE '\\' OR aliases LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
-                ORDER BY CASE WHEN title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, length(title)
-                LIMIT ?
-                """,
-                (like, like, like, like, limit),
+                "SELECT id,title,aliases,updated_at,body,category,post_count FROM pages WHERE " + where
+                + " ORDER BY CASE WHEN title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, length(title) LIMIT ?",
+                tuple(params),
             ).fetchall()
             for r in rows:
                 body = r["body"] or ""
@@ -656,58 +727,62 @@ class Handler(SimpleHTTPRequestHandler):
                     snippet = highlight((r["aliases"] or "").replace("\n", " · ")[:240], query)
                 else:
                     snippet = highlight(clean_dtext(extract_around(body, query)), query)
-                out.append(
-                    {
-                        "id": r["id"],
-                        "title": r["title"],
-                        "aliases": (r["aliases"] or "").split("\n")[:5],
-                        "updated_at": r["updated_at"],
-                        "snippet": snippet,
-                        "match": "fulltext",
-                    }
-                )
-            return out
-        match = fts_query(query)
-        if not match:
-            return []
-        rows = conn.execute(
-            """
-            SELECT p.id, p.title, p.aliases, p.updated_at, snippet(pages_fts, -1, ?, ?, '…', 22) AS snip
-            FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid
-            WHERE pages_fts MATCH ?
-            ORDER BY rank
-            LIMIT ?
-            """,
-            (MARK_OPEN, MARK_CLOSE, match, limit),
-        ).fetchall()
-        for r in rows:
-            out.append(
-                {
+                entry = {
                     "id": r["id"],
                     "title": r["title"],
                     "aliases": (r["aliases"] or "").split("\n")[:5],
                     "updated_at": r["updated_at"],
-                    "snippet": render_snippet(clean_dtext(r["snip"] or "")),
+                    "snippet": snippet,
                     "match": "fulltext",
                 }
-            )
+                entry.update(category_payload(r))
+                out.append(entry)
+            return out
+        match = fts_query(query)
+        if not match:
+            return []
+        where = "pages_fts MATCH ?"
+        params = [MARK_OPEN, MARK_CLOSE, match]
+        if category is not None:
+            where += " AND p.category = ?"
+            params.append(category)
+        params.append(limit)
+        rows = conn.execute(
+            "SELECT p.id, p.title, p.aliases, p.updated_at, p.category, p.post_count,"
+            " snippet(pages_fts, -1, ?, ?, '…', 22) AS snip"
+            " FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid"
+            " WHERE " + where + " ORDER BY rank LIMIT ?",
+            tuple(params),
+        ).fetchall()
+        for r in rows:
+            entry = {
+                "id": r["id"],
+                "title": r["title"],
+                "aliases": (r["aliases"] or "").split("\n")[:5],
+                "updated_at": r["updated_at"],
+                "snippet": render_snippet(clean_dtext(r["snip"] or "")),
+                "match": "fulltext",
+            }
+            entry.update(category_payload(r))
+            out.append(entry)
         return out
 
     def api_random(self):
         conn = open_db()
         try:
-            row = conn.execute("SELECT id,title FROM pages ORDER BY RANDOM() LIMIT 1").fetchone()
+            row = conn.execute("SELECT id,title,category,post_count FROM pages ORDER BY RANDOM() LIMIT 1").fetchone()
         finally:
             conn.close()
-        self.send_json(
-            {
-                "id": row["id"],
-                "title": row["title"],
-                "url": self.base_url() + "/#/p/" + str(row["id"]),
-            }
-            if row
-            else {}
-        )
+        if not row:
+            self.send_json({})
+            return
+        payload = {
+            "id": row["id"],
+            "title": row["title"],
+            "url": self.base_url() + "/#/p/" + str(row["id"]),
+        }
+        payload.update(category_payload(row))
+        self.send_json(payload)
 
     def api_wiki(self, title=None, qs=None):
         qs = qs or {}
@@ -773,17 +848,17 @@ class Handler(SimpleHTTPRequestHandler):
                 )
                 return
             aliases = [a for a in (row["aliases"] or "").split("\n") if a]
-            self.send_json(
-                {
-                    "input": name,
-                    "found": True,
-                    "canonical": row["title"],
-                    "id": row["id"],
-                    "matched_by": how,
-                    "aliases": aliases[:12],
-                    "summary": make_summary(row["body"]),
-                }
-            )
+            payload = {
+                "input": name,
+                "found": True,
+                "canonical": row["title"],
+                "id": row["id"],
+                "matched_by": how,
+                "aliases": aliases[:12],
+                "summary": make_summary(row["body"]),
+            }
+            payload.update(category_payload(row))
+            self.send_json(payload)
         finally:
             conn.close()
 
@@ -843,6 +918,7 @@ class Handler(SimpleHTTPRequestHandler):
                         "aliases": aliases[:12],
                         "summary": make_summary(row["body"]),
                     }
+                    entry.update(category_payload(row))
                     if include_related:
                         entry["related"] = resolve_links(conn, extract_links(row["body"]), exclude_id=row["id"])
                     tags.append(entry)
@@ -883,7 +959,15 @@ class Handler(SimpleHTTPRequestHandler):
             for t in raw_tags:
                 row, how = lookup(conn, t)
                 if row:
-                    out.append({"tag": t, "found": True, "canonical": row["title"], "id": row["id"], "matched_by": how})
+                    entry = {
+                        "tag": t,
+                        "found": True,
+                        "canonical": row["title"],
+                        "id": row["id"],
+                        "matched_by": how,
+                    }
+                    entry.update(category_payload(row))
+                    out.append(entry)
                 else:
                     out.append({"tag": t, "found": False, "suggestions": suggest_titles(conn, t, 3)})
         finally:
@@ -965,6 +1049,12 @@ def openapi_spec(base_url):
             "/api/v1/stats": {
                 "get": {"summary": "Dataset statistics", "responses": {"200": {"description": "OK"}}}
             },
+            "/api/v1/categories": {
+                "get": {
+                    "summary": "Tag category counts (general/artist/copyright/character/meta) and quality tag list",
+                    "responses": {"200": {"description": "OK"}},
+                }
+            },
             "/api/v1/search": {
                 "get": {
                     "summary": "Search titles, aliases and full text",
@@ -972,6 +1062,7 @@ def openapi_spec(base_url):
                         {"name": "q", "in": "query", "required": True, "schema": {"type": "string"}},
                         {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 20, "maximum": 100}},
                         {"name": "mode", "in": "query", "schema": {"type": "string", "enum": ["auto", "title", "fulltext"]}},
+                        {"name": "category", "in": "query", "description": "general|artist|copyright|character|meta or 0/1/3/4/5", "schema": {"type": "string"}},
                     ],
                     "responses": {"200": {"description": "Search results", "content": {"application/json": {"schema": ref("SearchResponse")}}}},
                 }
@@ -1063,6 +1154,10 @@ def openapi_spec(base_url):
                         "id": {"type": "integer"},
                         "title": {"type": "string"},
                         "aliases": {"type": "array", "items": {"type": "string"}},
+                        "category": {"type": "string", "enum": ["general", "artist", "copyright", "character", "meta", "unknown"]},
+                        "category_id": {"type": "integer", "nullable": True},
+                        "post_count": {"type": "integer"},
+                        "is_quality": {"type": "boolean"},
                         "snippet": {"type": "string"},
                         "match": {"type": "string", "enum": ["title", "fulltext"]},
                     },
@@ -1082,6 +1177,10 @@ def openapi_spec(base_url):
                         "id": {"type": "integer"},
                         "title": {"type": "string"},
                         "aliases": {"type": "array", "items": {"type": "string"}},
+                        "category": {"type": "string", "description": "Danbooru tag category name"},
+                        "category_id": {"type": "integer", "nullable": True, "description": "0 general, 1 artist, 3 copyright, 4 character, 5 meta"},
+                        "post_count": {"type": "integer"},
+                        "is_quality": {"type": "boolean", "description": "true for quality/rating tags such as highres/masterpiece"},
                         "summary": {"type": "string"},
                         "body": {"type": "string", "description": "Raw Danbooru DText (only with include=body)"},
                         "text": {"type": "string", "description": "Plain text (only with include=text)"},
