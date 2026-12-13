@@ -120,6 +120,8 @@ uv pip install --python .venv\\Scripts\\python.exe numpy
 - 全量 29 万条会很久；默认只索引 character + copyright
 - 「重排（可选）」：向量召回前 N 条后，调 Cohere / Jina 风格的 `POST /rerank`
   （`{model, query, documents, top_n}`）重排；LM Studio 若没有该端点会提示不可用并回退到向量排序
+- **Hybrid 检索**（默认开启）：向量候选 + concept FTS 候选合并，FTS 命中按排名加 bonus，
+  不依赖 rerank 模型；`?hybrid=0` 可关闭
 
 ### 主页搜索的语义开关
 

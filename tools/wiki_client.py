@@ -209,6 +209,8 @@ def cmd_semantic(args):
         path += "&category=" + urllib.parse.quote(args.category)
     if args.rerank:
         path += "&rerank=1"
+    if args.no_hybrid:
+        path += "&hybrid=0"
     data = get_json(path)
     if args.json:
         print_json(data)
@@ -294,6 +296,7 @@ def main():
     p.add_argument("--limit", type=int, default=10)
     p.add_argument("--category", default="")
     p.add_argument("--rerank", action="store_true", help="启用重排（需配置 /rerank 端点）")
+    p.add_argument("--no-hybrid", action="store_true", help="关闭 hybrid（默认按配置开启）")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_semantic)
 

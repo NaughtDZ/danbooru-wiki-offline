@@ -97,6 +97,17 @@
   </div>
 
   <div class="panel">
+    <h2>Hybrid 检索</h2>
+    <div class="row"><label>启用 hybrid</label><input id="hybridEnabled" type="checkbox"></div>
+    <div class="row"><label>FTS 候选数</label><input id="hybridTopN" type="number" min="20" max="1000" value="200"></div>
+    <div class="row"><label>FTS 加权</label><input id="hybridBonus" type="number" step="0.01" min="0" max="0.5" value="0.15"></div>
+    <div class="hint">
+      向量候选 + concept FTS 候选合并，FTS 命中按排名加 bonus。不依赖 rerank 模型，
+      适合「Fate/Apocrypha 少年 femboy 角色」这类字面词和语义各命中一半的查询。
+    </div>
+  </div>
+
+  <div class="panel">
     <h2>构建</h2>
     <div class="status" id="statusLine">
       <span>状态 <b id="stState">-</b></span>
@@ -166,6 +177,9 @@
       $("rerankModel").value = c.rerank_model || "";
       $("rerankPath").value = c.rerank_path || "/rerank";
       $("rerankTopN").value = c.rerank_top_n || 50;
+      $("hybridEnabled").checked = c.hybrid_enabled !== false;
+      $("hybridTopN").value = c.hybrid_top_n || 200;
+      $("hybridBonus").value = c.hybrid_bonus || 0.15;
     }).catch(function (e) { $("configMsg").textContent = e.message; });
   }
 
@@ -180,7 +194,10 @@
       rerank_base_url: $("rerankBaseUrl").value.trim(),
       rerank_model: $("rerankModel").value.trim(),
       rerank_path: $("rerankPath").value.trim() || "/rerank",
-      rerank_top_n: Number($("rerankTopN").value || 50)
+      rerank_top_n: Number($("rerankTopN").value || 50),
+      hybrid_enabled: $("hybridEnabled").checked,
+      hybrid_top_n: Number($("hybridTopN").value || 200),
+      hybrid_bonus: Number($("hybridBonus").value || 0.15)
     };
     if ($("apiKey").value) body.api_key = $("apiKey").value;
     api("/api/v1/embed/config", { method: "POST", body: body }).then(function () {
@@ -262,6 +279,7 @@
     $("results").innerHTML = "";
     var url = "/api/v1/semantic?q=" + encodeURIComponent(q) + "&limit=10";
     if ($("rerankEnabled").checked) url += "&rerank=1";
+    if ($("hybridEnabled").checked) url += "&hybrid=1";
     api(url).then(function (d) {
       $("searchMsg").textContent = "";
       if (!d.results.length) { $("searchMsg").textContent = "没有结果（索引是否已构建？）"; return; }

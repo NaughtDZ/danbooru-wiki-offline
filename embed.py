@@ -16,6 +16,8 @@ import time
 import urllib.error
 import urllib.request
 
+from concept_lexicon import CONCEPT_STOP, CONCEPT_SYNONYMS
+
 try:
     import numpy as np
 except Exception:  # noqa: BLE001
@@ -45,6 +47,9 @@ DEFAULT_CONFIG = {
     "rerank_model": "qwen3-reranker-0.6b",
     "rerank_path": "/rerank",
     "rerank_top_n": 50,
+    "hybrid_enabled": True,
+    "hybrid_top_n": 200,
+    "hybrid_bonus": 0.15,
 }
 
 _lock = threading.Lock()
@@ -119,6 +124,8 @@ def save_config(data):
     cfg["max_chars"] = max(100, min(int(cfg.get("max_chars") or 400), 2000))
     cfg["timeout"] = max(10, min(int(cfg.get("timeout") or 180), 600))
     cfg["rerank_top_n"] = max(5, min(int(cfg.get("rerank_top_n") or 50), 200))
+    cfg["hybrid_top_n"] = max(20, min(int(cfg.get("hybrid_top_n") or 200), 1000))
+    cfg["hybrid_bonus"] = max(0.0, min(float(cfg.get("hybrid_bonus") or 0.15), 0.5))
     if not str(cfg.get("base_url") or "").startswith(("http://", "https://")):
         raise ValueError("base_url must start with http:// or https://")
     if cfg.get("rerank_base_url") and not str(cfg["rerank_base_url"]).startswith(("http://", "https://")):
@@ -143,6 +150,9 @@ def public_config():
         "rerank_model": cfg.get("rerank_model") or "",
         "rerank_path": cfg.get("rerank_path") or "/rerank",
         "rerank_top_n": int(cfg.get("rerank_top_n") or 50),
+        "hybrid_enabled": bool(cfg.get("hybrid_enabled", True)),
+        "hybrid_top_n": int(cfg.get("hybrid_top_n") or 200),
+        "hybrid_bonus": float(cfg.get("hybrid_bonus") or 0.15),
         "has_key": bool(cfg.get("api_key")),
     }
 
@@ -426,12 +436,68 @@ def _load_index():
     return _cache["vectors"], _cache["ids"], _cache["meta"]
 
 
-def semantic_search(query, limit=10, category=None, rerank=None):
+_id_cache = {"ids": None, "map": None}
+
+
+def _id_to_row(ids):
+    if _id_cache["ids"] is not ids:
+        _id_cache["map"] = {int(pid): i for i, pid in enumerate(ids)}
+        _id_cache["ids"] = ids
+    return _id_cache["map"]
+
+
+def _fts_candidates(query, limit=200):
+    """Staged FTS lookup sharing the concept lexicon; returns [(page_id, rank)]."""
+    tokens = re.findall(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]+", query or "")
+    hard, soft = [], []
+    for token in tokens:
+        if token.isascii():
+            hard.append(token.lower())
+        else:
+            if token in CONCEPT_STOP:
+                continue
+            for cn, syns in CONCEPT_SYNONYMS.items():
+                if not cn.isascii() and cn in token:
+                    soft.extend(syns)
+    hard = list(dict.fromkeys(hard))
+    soft = [s for s in dict.fromkeys(soft) if s not in hard]
+    stages = []
+    if hard and soft:
+        stages.append(
+            " AND ".join('"%s"*' % t for t in hard)
+            + " AND (" + " OR ".join('"%s"*' % t for t in soft) + ")"
+        )
+    if hard:
+        stages.append(" AND ".join('"%s"*' % t for t in hard))
+    if soft:
+        stages.append(" OR ".join('"%s"*' % t for t in soft))
+    if not stages:
+        return []
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        for fts in stages:
+            try:
+                rows = conn.execute(
+                    "SELECT rowid FROM pages_fts WHERE pages_fts MATCH ? ORDER BY rank LIMIT ?",
+                    (fts, limit),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                continue
+            if rows:
+                return [(int(r[0]), rank) for rank, r in enumerate(rows)]
+    finally:
+        conn.close()
+    return []
+
+
+def semantic_search(query, limit=10, category=None, rerank=None, hybrid=None):
     if np is None:
         raise RuntimeError("numpy is not installed")
     cfg = load_config()
     if rerank is None:
         rerank = bool(cfg.get("rerank_enabled"))
+    if hybrid is None:
+        hybrid = bool(cfg.get("hybrid_enabled", True))
     vectors, ids, meta = _load_index()
     if meta.get("model") and meta["model"] != cfg["model"]:
         raise RuntimeError(
@@ -449,9 +515,12 @@ def semantic_search(query, limit=10, category=None, rerank=None):
         block = np.asarray(vectors[start:start + chunk], dtype=np.float32)
         scores[start:start + chunk] = block @ qv
 
+    hybrid_top = int(cfg.get("hybrid_top_n") or 200)
     pool = max(limit * 5, 50)
     if rerank:
         pool = max(pool, int(cfg.get("rerank_top_n") or 50))
+    if hybrid:
+        pool = max(pool, hybrid_top)
     pool = min(pool, len(ids))
     top = np.argpartition(-scores, pool - 1)[:pool]
     top = top[np.argsort(-scores[top])]
@@ -459,7 +528,30 @@ def semantic_search(query, limit=10, category=None, rerank=None):
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     candidates = []
+    seen = set()
+    hybrid_meta = {"enabled": bool(hybrid), "applied": False, "fts_hits": 0}
     try:
+        def add_candidate(row, score_value, bonus=None):
+            text = " | ".join(
+                x for x in (
+                    row["title"],
+                    (row["aliases"] or "").replace("\n", ", "),
+                    _body_text(row["body"], cfg.get("max_chars", 400)),
+                ) if x
+            )
+            item = {
+                "id": row["id"],
+                "title": row["title"],
+                "category": row["category"],
+                "post_count": row["post_count"],
+                "score": round(float(score_value), 4),
+                "text": text,
+            }
+            if bonus is not None:
+                item["_hybrid"] = round(float(bonus), 4)
+            candidates.append(item)
+            seen.add(row["id"])
+
         for i in top:
             pid = int(ids[i])
             row = conn.execute(
@@ -469,25 +561,41 @@ def semantic_search(query, limit=10, category=None, rerank=None):
                 continue
             if category is not None and row["category"] != category:
                 continue
-            text = " | ".join(
-                x for x in (
-                    row["title"],
-                    (row["aliases"] or "").replace("\n", ", "),
-                    _body_text(row["body"], cfg.get("max_chars", 400)),
-                ) if x
-            )
-            candidates.append(
-                {
-                    "id": row["id"],
-                    "title": row["title"],
-                    "category": row["category"],
-                    "post_count": row["post_count"],
-                    "score": round(float(scores[i]), 4),
-                    "text": text,
-                }
-            )
+            add_candidate(row, scores[i])
+
+        if hybrid:
+            fts_rows = _fts_candidates(query, hybrid_top)
+            if fts_rows:
+                id_map = _id_to_row(ids)
+                base_bonus = float(cfg.get("hybrid_bonus") or 0.15)
+                fts_rank = {pid: rank for pid, rank in fts_rows}
+                total = max(1, len(fts_rows))
+                rank_bonus = {}
+                for pid, rank in fts_rows:
+                    rank_bonus[pid] = base_bonus * (0.3 + 0.7 * (1.0 - rank / total))
+                for item in candidates:
+                    bonus = rank_bonus.get(item["id"])
+                    if bonus is not None:
+                        item["_hybrid"] = round(bonus, 4)
+                for pid, rank in fts_rows:
+                    if pid in seen:
+                        continue
+                    i = id_map.get(pid)
+                    if i is None:
+                        continue
+                    row = conn.execute(
+                        "SELECT id,title,aliases,body,category,post_count FROM pages WHERE id=?", (pid,)
+                    ).fetchone()
+                    if not row:
+                        continue
+                    if category is not None and row["category"] != category:
+                        continue
+                    add_candidate(row, scores[i], rank_bonus[pid])
+                hybrid_meta = {"enabled": True, "applied": True, "fts_hits": len(fts_rows)}
     finally:
         conn.close()
+
+    candidates.sort(key=lambda c: c["score"] + c.get("_hybrid", 0.0), reverse=True)
 
     rerank_meta = {"enabled": bool(rerank), "applied": False, "model": cfg.get("rerank_model") or ""}
     if rerank and candidates:
@@ -508,10 +616,15 @@ def semantic_search(query, limit=10, category=None, rerank=None):
     results = candidates[:limit]
     for item in results:
         item.pop("text", None)
+        bonus = item.pop("_hybrid", None)
+        if bonus:
+            item["hybrid_score"] = round(item["score"] + bonus, 4)
     return {
         "query": query,
         "count": len(results),
         "results": results,
         "model": meta.get("model"),
+        "hybrid": hybrid_meta,
         "rerank": rerank_meta,
     }
+

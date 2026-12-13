@@ -270,6 +270,7 @@ print(call("/prompt/check", {"tags": ["1girl", "blie_eyes"]}))</pre>
           <tr><td><code>limit</code></td><td>1–50，默认 10</td></tr>
           <tr><td><code>category</code></td><td>可选，只返回该分类</td></tr>
           <tr><td><code>rerank</code></td><td>1 = 启用重排（需在 /embed.html 配好 /rerank 端点；不可用时自动回退向量排序）</td></tr>
+          <tr><td><code>hybrid</code></td><td>1 / 0 = 强制开/关 hybrid（向量候选 + concept FTS 合并；默认按配置开启）</td></tr>
         </table>
         <pre class="code"><button class="copy">复制</button>curl "http://127.0.0.1:8765/api/v1/semantic?q=Fate/Apocrypha%20少年%20femboy%20角色&limit=5"
 
@@ -277,6 +278,7 @@ print(call("/prompt/check", {"tags": ["1girl", "blie_eyes"]}))</pre>
   "query": "Fate/Apocrypha 少年 femboy 角色",
   "count": 5,
   "model": "text-embedding-qwen3-embedding-0.6b",
+  "hybrid": {"enabled": true, "applied": true, "fts_hits": 1},
   "rerank": {"enabled": true, "applied": true, "model": "qwen3-reranker-0.6b"},
   "results": [
     {"id": 41732, "title": "astolfo_(fate)", "category": 4, "post_count": 7451, "score": 0.71}
