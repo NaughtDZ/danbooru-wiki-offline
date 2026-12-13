@@ -36,6 +36,7 @@ $CLI  = "$WIKI\tools\wiki_client.py"
 & $PY $CLI concept "Fate/Apocrypha 少年 femboy 角色" --category character
 & $PY $CLI semantic "Fate/Apocrypha 少年 femboy 角色" --limit 5
 & $PY $CLI semantic "Fate/Apocrypha 少年 femboy 角色" --limit 5 --rerank
+& $PY $CLI semantic "Fate/Apocrypha 少年 femboy 角色" --limit 5 --no-hybrid
 ```
 
 `analyze` / `check` 支持 `(tag:1.2)`、`{tag}`、`[tag]`、`<lora:...>` 语法；`<...>` 会被标为 control，不查 wiki。
@@ -53,17 +54,19 @@ $CLI  = "$WIKI\tools\wiki_client.py"
 
 例：「Fate/Apocrypha 里的少年 femboy 角色」→ 应找到 `astolfo_(fate)`。
 
-1. `concept "<用户原话>" --category character`（找角色时务必带 `--category character`）。
-   如果 `/api/v1/embed/status` 显示 `has_index=true`，先试 `semantic "<原话>"` 拿语义候选
-   （配置了重排端点时加 `--rerank`），
-   再用 `concept` 补字面候选；没有索引就直接 `concept`。
-2. 看返回的 `hard` / `soft` / `stages`：
+1. 先 `concept "<用户原话>" --category character`（找角色时务必带 `--category character`）。
+2. 如果 `/api/v1/embed/status` 显示 `has_index=true`，再试 `semantic "<原话>"` 拿语义候选：
+   - 默认已带 **hybrid**（向量候选 + concept FTS 融合），返回里看 `hybrid.fts_hits`；
+   - 只有配了外部 `/rerank` 端点时才加 `--rerank`（LM Studio 没有 rerank API，加了会回退）；
+   - 想对比纯向量时加 `--no-hybrid`。
+3. 两路结果互相核对：都出现的优先；只在一路出现的，`wiki <title>` 核对后再用。
+4. 看 concept 返回的 `hard` / `soft` / `stages`：
    - `strict`：字面词和同义词都命中，最可信，直接用 top 结果；
    - `hard`：只命中字面词，较可信；
    - `soft`：只命中同义词，噪声大，**每个候选都要 `wiki` 核对**。
-3. 对 top 3 候选 `wiki <title>` 看摘要，确认作品、属性、外观与用户描述一致。
-4. 确认后 `check`，命中的 tag 才能写进最终提示词。
-5. 返回空时：拆小概念（先 `search fate` 找作品，再在该作品角色里找），或让用户补作品名/外观词。
+5. 对 top 3 候选 `wiki <title>` 看摘要，确认作品、属性、外观与用户描述一致。
+6. 确认后 `check`，命中的 tag 才能写进最终提示词。
+7. 返回空时：拆小概念（先 `search fate` 找作品，再在该作品角色里找），或让用户补作品名/外观词。
 
 ### B. 扩写（给一个短提示词，要求更丰富）
 1. `analyze "<原串>" --related` 拿到每个 tag 的摘要和相关标签。
@@ -130,7 +133,7 @@ wiki 已收录 Danbooru 官方 tag 分类，写提示词时按分类处理：
 
 ## 4. 质量规则（必须遵守）
 
-- **不编造**：最终 tag 必须 `check` 命中；`concept` / `search` / `related` 返回的只是候选，
+- **不编造**：最终 tag 必须 `check` 命中；`concept` / `semantic` / `search` / `related` 返回的只是候选，
   必须再 `check` 或 `wiki` 核对；unknown 用 `suggestions` 替换。
 - **不冲突**：`solo` 与 `2girls/1boy` 互斥；`nude` 与 `fully_clothed` 互斥；`day` 与 `night` 互斥；`looking_at_viewer` 与 `from_behind` 通常冲突。
 - **不重复**：`long_hair` 与 `very_long_hair`、`blue_eyes` 与 `light_blue_eyes` 只留一个更精确的。
@@ -177,3 +180,14 @@ wiki 已收录 Danbooru 官方 tag 分类，写提示词时按分类处理：
 - `resolve` 未命中：用 `search` 找近义，仍无则告诉用户“wiki 里没有这个 tag”，不要硬造。
 - wiki 摘要与用户描述冲突：以用户需求为准，但提示“wiki 里这个 tag 的定义是……，可能不是你要的”。
 - 长任务：可以把 `context` 的输出直接作为 LLM 上下文，再让模型改写，最后 `check` 校验。
+
+## 7.5 索引维护（改 embedding 配置后才需要）
+
+- **改「摘要长度」或 embedding 模型后必须全量重建**：两者都会改变每条文本，
+  `/api/v1/embed/scan` 会返回 `requires_full`（"摘要长度变化" / "模型不一致"），
+  在 `/embed.html` 点「全量重建」。
+- 只更新了 wiki 数据（词条增删改）时走增量：
+  `POST /api/v1/embed/scan` 看 `new/changed/same/removed` → 点「增量构建」，只重嵌差异。
+- 索引文件：`site/data/embeddings.npy`（向量）、`embeddings_ids.npy`（id）、
+  `embeddings_hashes.npy`（文本指纹）、`embeddings_meta.json`；不要单独删其中一个。
+- 重建后 `semantic` 的 `score` 不能和旧索引直接比较（文本/模型变了）。

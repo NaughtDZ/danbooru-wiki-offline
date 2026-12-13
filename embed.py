@@ -323,6 +323,7 @@ def _save_final(rows, mat16, cfg, diff=None):
         "dim": int(mat16.shape[1]),
         "count": int(mat16.shape[0]),
         "scope": cfg.get("scope", ""),
+        "max_chars": int(cfg.get("max_chars") or 400),
         "normalized": True,
         "has_hashes": True,
         "diff": diff or {},
@@ -348,6 +349,8 @@ def _diff(rows, cfg):
         return {}, {"requires_full": True, "reason": "索引 meta 读取失败"}
     if meta.get("model") != cfg["model"]:
         return {}, {"requires_full": True, "reason": "索引模型与当前配置不一致"}
+    if int(meta.get("max_chars", 400)) != int(cfg.get("max_chars") or 400):
+        return {}, {"requires_full": True, "reason": "摘要长度变化，需要全量重建"}
     old_ids = np.load(IDS_PATH)
     old_hashes = np.load(HASH_PATH)
     old_map = {int(pid): i for i, pid in enumerate(old_ids)}
