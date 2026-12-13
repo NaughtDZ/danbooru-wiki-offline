@@ -119,6 +119,18 @@ uv pip install --python .venv\\Scripts\\python.exe numpy
 - 中断后再次点「开始向量化」会从上次进度继续
 - 全量 29 万条会很久；默认只索引 character + copyright
 
+### 主页搜索的语义开关（pending）
+
+主页搜索默认保持字面 + FTS。`pending/` 里是一版待应用的前端改动：
+搜索框旁加「语义」开关（**只在按 Enter 时**调用 embedding），以及字面/FTS 都无结果时的语义 fallback。
+等向量索引构建完成后执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\pending\apply.ps1
+```
+
+浏览器 `Ctrl+F5` 生效；只改静态文件，不需要重启 `serve.py`。
+
 ## 常用操作
 
 | 操作 | 说明 |
