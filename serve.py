@@ -32,6 +32,7 @@ from concept_lexicon import CONCEPT_STOP, CONCEPT_SYNONYMS
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SITE = os.path.join(ROOT, "site")
 DB_PATH = os.path.join(SITE, "data", "wiki.db")
+ROLES_DB = os.path.join(SITE, "data", "roles.db")
 META_PATH = os.path.join(SITE, "data", "meta.json")
 
 CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]")
@@ -593,6 +594,16 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.api_embed_cancel()
             if path == "/api/v1/semantic":
                 return self.api_semantic(qs)
+            if path == "/api/v1/roles/stats":
+                return self.api_roles_stats()
+            if path == "/api/v1/role/by-attr":
+                return self.api_role_by_attr(qs)
+            if path == "/api/v1/role/similar":
+                return self.api_role_similar(qs)
+            if path == "/api/v1/attr/cooccur":
+                return self.api_attr_cooccur(qs)
+            if path == "/api/v1/role":
+                return self.api_role(qs)
             if path == "/api/v1/openapi.json":
                 return self.send_json(openapi_spec(self.base_url()))
             if path == "/api/v1/wiki/batch" and self.command == "POST":
@@ -658,6 +669,7 @@ class Handler(SimpleHTTPRequestHandler):
                 "count": count,
                 "snapshot": snapshot,
                 "fts": os.path.exists(DB_PATH),
+                "roles": os.path.exists(ROLES_DB),
                 "service": "danbooru-wiki-offline",
                 "version": "1.1",
             }
@@ -853,6 +865,222 @@ class Handler(SimpleHTTPRequestHandler):
         hybrid_raw = self.arg(qs, "hybrid").strip().lower()
         hybrid = None if not hybrid_raw else hybrid_raw in ("1", "true", "yes", "on")
         self.send_json(self.need_embed().semantic_search(query, limit, category, rerank, hybrid))
+
+    def wiki_aliases(self, tag, limit=12):
+        if not os.path.exists(DB_PATH):
+            return []
+        conn = open_db()
+        try:
+            row = conn.execute(
+                "SELECT aliases FROM pages WHERE lower(title)=?", (tag.lower(),)
+            ).fetchone()
+        finally:
+            conn.close()
+        if not row or not row["aliases"]:
+            return []
+        return [a for a in row["aliases"].split("\n") if a][:limit]
+
+    def open_roles(self):
+        conn = sqlite3.connect(ROLES_DB)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def api_roles_stats(self):
+        if not os.path.exists(ROLES_DB):
+            self.send_json({"ok": False, "error": "roles.db not built"})
+            return
+        conn = self.open_roles()
+        try:
+            meta = {r["key"]: r["value"] for r in conn.execute("SELECT key,value FROM meta")}
+            counts = {
+                "roles": conn.execute("SELECT COUNT(*) FROM role").fetchone()[0],
+                "attrs": conn.execute("SELECT COUNT(*) FROM attr").fetchone()[0],
+                "cooc": conn.execute("SELECT COUNT(*) FROM cooc").fetchone()[0],
+            }
+        finally:
+            conn.close()
+        self.send_json({"ok": True, "built": True, "meta": meta, "counts": counts})
+
+    def api_role(self, qs):
+        tag = self.arg(qs, "tag").strip().lower()
+        if not tag:
+            raise ValueError("missing tag")
+        limit = max(1, min(int(self.arg(qs, "limit", "300") or 300), 1000))
+        if not os.path.exists(ROLES_DB):
+            self.send_json({"ok": False, "error": "roles.db not built"})
+            return
+        conn = self.open_roles()
+        try:
+            r = conn.execute("SELECT * FROM role WHERE tag=?", (tag,)).fetchone()
+            if not r:
+                self.send_json({"ok": False, "error": "role not found", "tag": tag})
+                return
+            rows = conn.execute(
+                "SELECT a.tag,a.wiki_id,a.in_wiki,c.posts,c.posts_strict,c.ratio,c.lift "
+                "FROM cooc c JOIN attr a ON a.id=c.attr_id WHERE c.role_id=? "
+                "ORDER BY c.ratio DESC, c.posts DESC LIMIT ?",
+                (r["id"], limit),
+            ).fetchall()
+            cops = conn.execute(
+                "SELECT copyright,posts FROM role_copyright WHERE role_id=? ORDER BY posts DESC LIMIT 8",
+                (r["id"],),
+            ).fetchall()
+        finally:
+            conn.close()
+        self.send_json(
+            {
+                "ok": True,
+                "role": {
+                    "tag": r["tag"],
+                    "display": r["display"],
+                    "wiki_id": r["wiki_id"],
+                    "posts": r["posts"],
+                    "posts_strict": r["posts_strict"],
+                    "aliases": self.wiki_aliases(r["tag"]),
+                    "copyrights": [{"tag": x["copyright"], "posts": x["posts"]} for x in cops],
+                },
+                "attrs": [
+                    {
+                        "tag": x["tag"],
+                        "wiki_id": x["wiki_id"],
+                        "in_wiki": bool(x["in_wiki"]),
+                        "posts": x["posts"],
+                        "posts_strict": x["posts_strict"],
+                        "ratio": x["ratio"],
+                        "lift": x["lift"],
+                    }
+                    for x in rows
+                ],
+            }
+        )
+
+    def api_role_by_attr(self, qs):
+        tag = self.arg(qs, "tag").strip().lower()
+        if not tag:
+            raise ValueError("missing tag")
+        sort = (self.arg(qs, "sort", "lift") or "lift").lower()
+        if sort not in ("lift", "ratio", "posts"):
+            sort = "lift"
+        limit = max(1, min(int(self.arg(qs, "limit", "100") or 100), 500))
+        offset = max(0, int(self.arg(qs, "offset", "0") or 0))
+        if not os.path.exists(ROLES_DB):
+            self.send_json({"ok": False, "error": "roles.db not built"})
+            return
+        conn = self.open_roles()
+        try:
+            a = conn.execute("SELECT * FROM attr WHERE tag=?", (tag,)).fetchone()
+            if not a:
+                self.send_json({"ok": False, "error": "attr not found", "tag": tag})
+                return
+            order = {
+                "lift": "c.lift DESC, c.posts DESC",
+                "ratio": "c.ratio DESC, c.posts DESC",
+                "posts": "c.posts DESC",
+            }[sort]
+            rows = conn.execute(
+                "SELECT r.tag,r.wiki_id,r.posts AS rposts,c.posts,c.posts_strict,c.ratio,c.lift "
+                "FROM cooc c JOIN role r ON r.id=c.role_id WHERE c.attr_id=? "
+                "ORDER BY " + order + " LIMIT ? OFFSET ?",
+                (a["id"], limit, offset),
+            ).fetchall()
+            total = conn.execute("SELECT COUNT(*) FROM cooc WHERE attr_id=?", (a["id"],)).fetchone()[0]
+        finally:
+            conn.close()
+        self.send_json(
+            {
+                "ok": True,
+                "attr": {
+                    "tag": a["tag"],
+                    "wiki_id": a["wiki_id"],
+                    "in_wiki": bool(a["in_wiki"]),
+                    "role_count": a["role_count"],
+                    "posts": a["posts"],
+                },
+                "total": total,
+                "offset": offset,
+                "limit": limit,
+                "sort": sort,
+                "roles": [
+                    {
+                        "tag": x["tag"],
+                        "wiki_id": x["wiki_id"],
+                        "posts": x["posts"],
+                        "role_posts": x["rposts"],
+                        "ratio": x["ratio"],
+                        "lift": x["lift"],
+                    }
+                    for x in rows
+                ],
+            }
+        )
+
+    def api_role_similar(self, qs):
+        tag = self.arg(qs, "tag").strip().lower()
+        if not tag:
+            raise ValueError("missing tag")
+        k = max(1, min(int(self.arg(qs, "k", "20") or 20), 100))
+        if not os.path.exists(ROLES_DB):
+            self.send_json({"ok": False, "error": "roles.db not built"})
+            return
+        conn = self.open_roles()
+        try:
+            r = conn.execute("SELECT id,tag FROM role WHERE tag=?", (tag,)).fetchone()
+            if not r:
+                self.send_json({"ok": False, "error": "role not found", "tag": tag})
+                return
+            rows = conn.execute(
+                "SELECT r2.tag, r2.wiki_id, SUM(MIN(c1.ratio, c2.ratio)) AS score "
+                "FROM cooc c1 "
+                "JOIN cooc c2 ON c1.attr_id=c2.attr_id AND c2.role_id<>c1.role_id "
+                "JOIN role r2 ON r2.id=c2.role_id "
+                "WHERE c1.role_id=? AND c1.ratio>=0.05 AND c2.ratio>=0.05 "
+                "GROUP BY c2.role_id ORDER BY score DESC LIMIT ?",
+                (r["id"], k),
+            ).fetchall()
+        finally:
+            conn.close()
+        self.send_json(
+            {
+                "ok": True,
+                "role": tag,
+                "similar": [
+                    {"tag": x["tag"], "wiki_id": x["wiki_id"], "score": round(x["score"], 4)}
+                    for x in rows
+                ],
+            }
+        )
+
+    def api_attr_cooccur(self, qs):
+        tag = self.arg(qs, "tag").strip().lower()
+        if not tag:
+            raise ValueError("missing tag")
+        k = max(1, min(int(self.arg(qs, "k", "30") or 30), 100))
+        if not os.path.exists(ROLES_DB):
+            self.send_json({"ok": False, "error": "roles.db not built"})
+            return
+        conn = self.open_roles()
+        try:
+            a = conn.execute("SELECT id,tag FROM attr WHERE tag=?", (tag,)).fetchone()
+            if not a:
+                self.send_json({"ok": False, "error": "attr not found", "tag": tag})
+                return
+            rows = conn.execute(
+                "SELECT a2.tag, SUM(MIN(c1.ratio, c2.ratio)) AS score "
+                "FROM cooc c1 "
+                "JOIN cooc c2 ON c1.role_id=c2.role_id AND c2.attr_id<>c1.attr_id "
+                "JOIN attr a2 ON a2.id=c2.attr_id "
+                "WHERE c1.attr_id=? GROUP BY c2.attr_id ORDER BY score DESC LIMIT ?",
+                (a["id"], k),
+            ).fetchall()
+        finally:
+            conn.close()
+        self.send_json(
+            {
+                "ok": True,
+                "attr": tag,
+                "cooccur": [{"tag": x["tag"], "score": round(x["score"], 4)} for x in rows],
+            }
+        )
 
     def api_search(self, qs):
         query = self.arg(qs, "q").strip()
@@ -1319,6 +1547,54 @@ def openapi_spec(base_url):
                         {"name": "category", "in": "query", "description": "general|artist|copyright|character|meta or 0/1/3/4/5", "schema": {"type": "string"}},
                     ],
                     "responses": {"200": {"description": "Search results", "content": {"application/json": {"schema": ref("SearchResponse")}}}},
+                }
+            },
+            "/api/v1/roles/stats": {
+                "get": {
+                    "summary": "roles.db build status and counts",
+                    "responses": {"200": {"description": "meta + role/attr/cooc counts"}},
+                }
+            },
+            "/api/v1/role": {
+                "get": {
+                    "summary": "role -> attributes (ratio ordered)",
+                    "parameters": [
+                        {"name": "tag", "in": "query", "required": True, "schema": {"type": "string"}},
+                        {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 300}},
+                    ],
+                    "responses": {"200": {"description": "role info with attribute list"}},
+                }
+            },
+            "/api/v1/role/by-attr": {
+                "get": {
+                    "summary": "attribute -> roles (sort=lift|ratio|posts)",
+                    "parameters": [
+                        {"name": "tag", "in": "query", "required": True, "schema": {"type": "string"}},
+                        {"name": "sort", "in": "query", "schema": {"type": "string", "default": "lift"}},
+                        {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 100}},
+                        {"name": "offset", "in": "query", "schema": {"type": "integer", "default": 0}},
+                    ],
+                    "responses": {"200": {"description": "roles carrying the attribute"}},
+                }
+            },
+            "/api/v1/role/similar": {
+                "get": {
+                    "summary": "similar roles (weighted Jaccard approximation)",
+                    "parameters": [
+                        {"name": "tag", "in": "query", "required": True, "schema": {"type": "string"}},
+                        {"name": "k", "in": "query", "schema": {"type": "integer", "default": 20}},
+                    ],
+                    "responses": {"200": {"description": "similar roles"}},
+                }
+            },
+            "/api/v1/attr/cooccur": {
+                "get": {
+                    "summary": "attributes that co-occur with a given attribute",
+                    "parameters": [
+                        {"name": "tag", "in": "query", "required": True, "schema": {"type": "string"}},
+                        {"name": "k", "in": "query", "schema": {"type": "integer", "default": 30}},
+                    ],
+                    "responses": {"200": {"description": "co-occurring attributes"}},
                 }
             },
             "/api/v1/concept": {
