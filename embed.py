@@ -7,6 +7,7 @@ Nothing here runs at import time; the rest of the wiki works without numpy or
 an embedding server.
 """
 import json
+import gc
 import os
 import re
 import sqlite3
@@ -57,6 +58,27 @@ _state = {
     "error": None,
 }
 _cache = {"mtime": 0, "vectors": None, "ids": None, "meta": None}
+
+
+def _release_cache():
+    """Drop the mmap'd index so Windows can replace embeddings.npy."""
+    _cache["vectors"] = None
+    _cache["ids"] = None
+    _cache["meta"] = None
+    _cache["mtime"] = 0
+    gc.collect()
+
+
+def _replace_retry(src, dst, tries=6, delay=0.8):
+    last = None
+    for attempt in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:  # WinError 32: file in use
+            last = exc
+            time.sleep(delay)
+    raise last
 
 
 # --------------------------------------------------------------------------
@@ -204,10 +226,11 @@ def _load_rows(scope, limit=None):
 def _save_part(vectors):
     tmp = PART_PATH + ".tmp.npz"
     np.savez(tmp, vectors=np.asarray(vectors, dtype=np.float16), done=len(vectors))
-    os.replace(tmp, PART_PATH)
+    _replace_retry(tmp, PART_PATH)
 
 
 def _save_final(rows, vectors, cfg):
+    _release_cache()
     mat = np.asarray(vectors, dtype=np.float32)
     norms = np.linalg.norm(mat, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
@@ -217,7 +240,7 @@ def _save_final(rows, vectors, cfg):
     for path, arr in ((VEC_PATH, mat16), (IDS_PATH, ids)):
         tmp = path + ".tmp.npy"
         np.save(tmp, arr)
-        os.replace(tmp, path)
+        _replace_retry(tmp, path)
     meta = {
         "model": cfg["model"],
         "base_url": cfg["base_url"],
@@ -230,7 +253,7 @@ def _save_final(rows, vectors, cfg):
     tmp = META_PATH + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(meta, fh, ensure_ascii=False, indent=2)
-    os.replace(tmp, META_PATH)
+    _replace_retry(tmp, META_PATH)
     if os.path.exists(PART_PATH):
         os.remove(PART_PATH)
     return meta
