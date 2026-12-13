@@ -66,13 +66,27 @@ python tools/build.py
 
 只想先跑起来、不要全文索引的话：`python tools/build.py --no-fts`。
 
-### 3. 启动
+> 项目零第三方依赖，用系统 Python 也能构建；想完全隔离的话，先按下一步建好 `.venv`，
+> 再把上面的 `python` 换成 `.venv\Scripts\python.exe`。
+
+### 3. 创建隔离环境并启动
+
+项目零第三方依赖（只用 Python 标准库），但仍建议用项目内 `.venv` 运行，
+避免用到全局 Python、也避免以后误装依赖污染系统环境：
 
 ```bash
-python serve.py
+uv venv --python 3.12 --seed .venv
+# 没有 uv 的话：python -m venv .venv
 ```
 
-Windows 也可以双击 **`启动离线Wiki.bat`**，会自动打开浏览器。
+Windows 双击 **`启动离线Wiki.bat`**（脚本会优先使用 `.venv\Scripts\python.exe`），
+或者手动启动：
+
+```bash
+.venv\Scripts\python.exe serve.py      # Windows
+.venv/bin/python serve.py              # macOS / Linux
+```
+
 默认地址 <http://127.0.0.1:8765/>（端口被占用时自动顺延），关闭命令行窗口即停止。
 
 > 必须通过这个本地服务打开，不能直接双击 `site/index.html`：

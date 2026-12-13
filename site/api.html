@@ -127,29 +127,34 @@
         <li><b>产出</b>：让 LLM 依据上下文改写成 Danbooru 标签串，再用 <a href="#check">/prompt/check</a> 校验一遍。</li>
       </ol>
       <h4>Python 示例</h4>
-      <pre class="code"><button class="copy">复制</button>import requests
+      <pre class="code"><button class="copy">复制</button>import json, urllib.request
 
 BASE = "http://127.0.0.1:8765/api/v1"
 
-def wiki_context(prompt: str, max_chars: int = 4000) -> str:
-    r = requests.post(BASE + "/prompt/context", json={"text": prompt, "max_chars": max_chars})
-    r.raise_for_status()
-    return r.json()["context"]
+def call(path, payload=None):
+    data = None
+    headers = {}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(BASE + path, data=data, headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
-def analyze(prompt: str) -> dict:
-    r = requests.post(BASE + "/prompt/analyze", json={"text": prompt, "include_related": True})
-    r.raise_for_status()
-    return r.json()
-
-prompt = "1girl, solo, blue_eyes, twin tails"
-data = analyze(prompt)
+# 1) 逐 tag 分析
+data = call("/prompt/analyze", {"text": "1girl, solo, blue_eyes, twin tails", "include_related": True})
 for t in data["tags"]:
     if t["found"]:
         print(t["canonical"], "->", t["summary"][:80])
     else:
         print("UNKNOWN", t["tag"], "suggest:", [s["title"] for s in t["suggestions"]])
 
-print(wiki_context(prompt)[:500])</pre>
+# 2) 生成 LLM 上下文
+ctx = call("/prompt/context", {"text": "1girl, twintails, blue_eyes", "max_chars": 2000})
+print(ctx["context"][:500])
+
+# 3) 最终校验
+print(call("/prompt/check", {"tags": ["1girl", "blie_eyes"]}))</pre>
       <h4>给 LLM 的 system prompt 片段（可直接抄）</h4>
       <pre class="code"><button class="copy">复制</button>你可以访问本地 Danbooru Wiki API（http://127.0.0.1:8765/api/v1）。
 写提示词前，先调用 POST /prompt/context，把返回的 context 作为标签依据；
