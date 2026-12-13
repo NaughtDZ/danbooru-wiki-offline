@@ -587,6 +587,13 @@
     var key = target.toLowerCase();
     var pos = state.posByTitle.get(key);
     if (pos == null) pos = state.posByAlias.get(key);
+    if (pos == null) {
+      var norm = key.trim().replace(/\s+/g, "_");
+      if (norm !== key) {
+        pos = state.posByTitle.get(norm);
+        if (pos == null) pos = state.posByAlias.get(norm);
+      }
+    }
     if (pos == null) return null;
     return { href: "#/p/" + state.index[pos][0], title: state.index[pos][1] };
   }
@@ -649,11 +656,26 @@
     return s;
   }
 
+  function relatedTag(text, ctx) {
+    var raw = String(text || "").trim();
+    if (!raw || /^\[\[/.test(raw)) return inline(text, ctx);
+    var name = raw.toLowerCase().replace(/\s+/g, "_");
+    if (!/^[a-z0-9_()\-']+$/.test(name)) return inline(text, ctx);
+    var pos = state.posByTitle.get(name);
+    if (pos != null) {
+      if (ctx && ctx.links) ctx.links.push(name);
+      return '<a class="wiki-link" href="#/p/' + state.index[pos][0] + '">' + esc(raw) + "</a>";
+    }
+    return '<a class="wiki-link missing" href="#/search?q=' + encodeURIComponent(name) +
+      '" title="本地没有这个词条，点击搜索">' + esc(raw) + "</a>";
+  }
+
   function renderDText(src, ctx) {
     var lines = String(src || "").replace(/\r\n?/g, "\n").split("\n");
     var out = [];
     var listStack = [];
     var usedSlugs = {};
+    var inRelated = false;
     ctx = ctx || {};
     ctx.toc = ctx.toc || [];
 
@@ -727,6 +749,8 @@
           .replace(/\[\[([^\[\]]+)\]\]/g, "$1")
           .replace(/\[[^\]]*\]/g, "")
           .replace(/\{\{([^{}\n]+)\}\}/g, "$1");
+        if (/related tags/i.test(htext)) inRelated = true;
+        else if (level <= 4) inRelated = false;
         var slug = anchor || slugify(htext || "section", usedSlugs);
         usedSlugs[slug] = true;
         ctx.toc.push({ level: level, text: htext, slug: slug });
@@ -746,7 +770,7 @@
           out.push("<" + type + ">");
           listStack.push({ type: type });
         }
-        out.push("<li>" + inline(li[2], ctx) + "</li>");
+        out.push("<li>" + (inRelated ? relatedTag(li[2], ctx) : inline(li[2], ctx)) + "</li>");
         i++;
         continue;
       }
