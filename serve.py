@@ -958,9 +958,10 @@ class Handler(SimpleHTTPRequestHandler):
         tag = self.arg(qs, "tag").strip().lower()
         if not tag:
             raise ValueError("missing tag")
-        sort = (self.arg(qs, "sort", "lift") or "lift").lower()
-        if sort not in ("lift", "ratio", "posts"):
-            sort = "lift"
+        sort = (self.arg(qs, "sort", "hybrid") or "hybrid").lower()
+        if sort not in ("hybrid", "lift", "ratio", "posts"):
+            sort = "hybrid"
+        min_posts = max(0, int(self.arg(qs, "min_posts", "0") or 0))
         limit = max(1, min(int(self.arg(qs, "limit", "100") or 100), 500))
         offset = max(0, int(self.arg(qs, "offset", "0") or 0))
         if not os.path.exists(ROLES_DB):
@@ -973,17 +974,25 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "attr not found", "tag": tag})
                 return
             order = {
+                "hybrid": "(c.lift * LOG10(c.posts + 1)) DESC, c.posts DESC",
                 "lift": "c.lift DESC, c.posts DESC",
                 "ratio": "c.ratio DESC, c.posts DESC",
                 "posts": "c.posts DESC",
             }[sort]
+            where = "c.attr_id=?"
+            params = [a["id"]]
+            if min_posts:
+                where += " AND c.posts >= ?"
+                params.append(min_posts)
             rows = conn.execute(
                 "SELECT r.tag,r.wiki_id,r.posts AS rposts,c.posts,c.posts_strict,c.ratio,c.lift "
-                "FROM cooc c JOIN role r ON r.id=c.role_id WHERE c.attr_id=? "
+                "FROM cooc c JOIN role r ON r.id=c.role_id WHERE " + where + " "
                 "ORDER BY " + order + " LIMIT ? OFFSET ?",
-                (a["id"], limit, offset),
+                tuple(params) + (limit, offset),
             ).fetchall()
-            total = conn.execute("SELECT COUNT(*) FROM cooc WHERE attr_id=?", (a["id"],)).fetchone()[0]
+            total = conn.execute(
+                "SELECT COUNT(*) FROM cooc c WHERE " + where, tuple(params)
+            ).fetchone()[0]
         finally:
             conn.close()
         self.send_json(
@@ -1000,6 +1009,7 @@ class Handler(SimpleHTTPRequestHandler):
                 "offset": offset,
                 "limit": limit,
                 "sort": sort,
+                "min_posts": min_posts,
                 "roles": [
                     {
                         "tag": x["tag"],

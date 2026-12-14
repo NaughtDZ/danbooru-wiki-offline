@@ -400,7 +400,8 @@
   function renderAttr(tagIn, query) {
     var tag = String(tagIn || "").trim().toLowerCase();
     if (!tag) { renderNotFound("缺少 tag"); return; }
-    var sort = query.get("sort") || "lift";
+    var sort = query.get("sort") || "hybrid";
+    var minPosts = parseInt(query.get("min") || "0", 10) || 0;
     var page = Math.max(1, parseInt(query.get("page") || "1", 10) || 1);
     var size = parseInt(query.get("size") || localStorage.getItem("dbw-page-size") || "50", 10) || 50;
     var offset = (page - 1) * size;
@@ -410,14 +411,26 @@
         encodeURIComponent(tag) + '">' + esc(tag) + '</a><span>/</span>角色</div>' +
       '<div class="page-head"><h1>' + esc(tag) + '</h1><span class="sub" id="attrSub">查询中…</span></div>' +
       '<div class="attr-toolbar"><span>排序：</span>' +
-        ["lift", "ratio", "posts"].map(function (s) {
+        ["hybrid", "lift", "ratio", "posts"].map(function (s) {
           return '<a class="btn' + (s === sort ? " on" : "") + '" href="#/attr/' +
-            encodeURIComponent(tag) + "?sort=" + s + "&size=" + size + '">' +
-            ({ lift: "典型度 lift", ratio: "浓度 ratio", posts: "热度 posts" })[s] + "</a>";
+            encodeURIComponent(tag) + "?sort=" + s + "&size=" + size +
+            (minPosts ? "&min=" + minPosts : "") + '">' +
+            ({ hybrid: "综合", lift: "典型度 lift", ratio: "浓度 ratio", posts: "热度 posts" })[s] + "</a>";
         }).join("") +
+        '<label class="min-posts"><input type="checkbox" id="minPostsChk"' +
+        (minPosts ? " checked" : "") + "> 只看 100 帖以上</label>" +
       '</div><div id="attrResults"></div><div id="pager"></div>';
-    fetch("/api/v1/role/by-attr?tag=" + encodeURIComponent(tag) + "&sort=" + encodeURIComponent(sort) +
-          "&limit=" + size + "&offset=" + offset)
+    var minChk = document.getElementById("minPostsChk");
+    if (minChk) {
+      minChk.addEventListener("change", function () {
+        setHash("/attr/" + encodeURIComponent(tag) + "?sort=" + sort + "&size=" + size +
+          (this.checked ? "&min=100" : ""));
+      });
+    }
+    var url = "/api/v1/role/by-attr?tag=" + encodeURIComponent(tag) + "&sort=" + encodeURIComponent(sort) +
+      "&limit=" + size + "&offset=" + offset;
+    if (minPosts) url += "&min_posts=" + minPosts;
+    fetch(url)
       .then(function (r) { return r.json(); })
       .then(function (d) {
         var el = document.getElementById("attrResults");
@@ -438,7 +451,7 @@
             '<span class="r-title">' + esc(r.tag) + "</span>" +
             '<span class="r-meta">ratio ' + r.ratio + " · lift " + r.lift + " · " + num(r.posts) + " 帖</span></a>";
         }).join("") + "</div>";
-        renderAttrPager(tag, sort, d.total || d.roles.length, page, size);
+        renderAttrPager(tag, sort, minPosts, d.total || d.roles.length, page, size);
       })
       .catch(function (e) {
         var el = document.getElementById("attrResults");
@@ -446,13 +459,14 @@
       });
   }
 
-  function renderAttrPager(tag, sort, total, page, size) {
+  function renderAttrPager(tag, sort, minPosts, total, page, size) {
     var el = document.getElementById("pager");
     if (!el) return;
     var pages = Math.max(1, Math.ceil(total / size));
     if (pages <= 1) { el.innerHTML = ""; return; }
     function link(p) {
-      return "#/attr/" + encodeURIComponent(tag) + "?sort=" + sort + "&page=" + p + "&size=" + size;
+      return "#/attr/" + encodeURIComponent(tag) + "?sort=" + sort + "&page=" + p + "&size=" + size +
+        (minPosts ? "&min=" + minPosts : "");
     }
     el.innerHTML = '<div class="pager">' +
       (page > 1 ? '<a class="btn" href="' + link(page - 1) + '">← 上一页</a>' : '<span class="btn disabled">← 上一页</span>') +
