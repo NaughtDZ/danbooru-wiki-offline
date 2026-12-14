@@ -1,24 +1,24 @@
 :root {
-  --bg: #0d0f14;
-  --bg-soft: #12151d;
-  --panel: #161a24;
-  --panel-2: #1c2130;
-  --border: #262c3b;
-  --border-soft: #1e2331;
-  --text: #e7e9f1;
-  --text-dim: #a4abbf;
-  --text-faint: #727a91;
-  --accent: #7aa2ff;
-  --accent-2: #c084fc;
-  --accent-soft: rgba(122, 162, 255, 0.12);
-  --mark: #ffd66b;
-  --danger: #ff7a90;
-  --radius: 12px;
-  --radius-sm: 8px;
-  --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
-  --sans: "Inter", "Segoe UI", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  --mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
-  color-scheme: dark;
+  --bg: #008080;
+  --bg-soft: #d4d0c8;
+  --panel: #c0c0c0;
+  --panel-2: #d4d0c8;
+  --border: #808080;
+  --border-soft: #a0a0a0;
+  --text: #000000;
+  --text-dim: #404040;
+  --text-faint: #6b6b6b;
+  --accent: #000080;
+  --accent-2: #1084d0;
+  --accent-soft: #c0c0c0;
+  --mark: #ffff00;
+  --danger: #cc0000;
+  --radius: 0px;
+  --radius-sm: 0px;
+  --shadow: none;
+  --sans: "MS Sans Serif", Tahoma, "Microsoft YaHei", "SimSun", sans-serif;
+  --mono: "Fixedsys", Consolas, monospace;
+  color-scheme: light;
 }
 
 html[data-theme="light"] {
@@ -607,4 +607,191 @@ mark { background: color-mix(in srgb, var(--mark) 22%, transparent); color: var(
   color: var(--text-dim);
   font-size: 12px;
   cursor: pointer;
+}
+
+/* ===================== Windows 98 skin ===================== */
+html, body {
+  background: #008080;
+  color: #000;
+  font-family: "MS Sans Serif", Tahoma, "Microsoft YaHei", "SimSun", sans-serif;
+  font-size: 12px;
+  line-height: 1.5;
+  -webkit-font-smoothing: auto;
+}
+* { border-radius: 0 !important; text-shadow: none !important; }
+
+.topbar {
+  background: #c0c0c0;
+  border: 2px solid;
+  border-color: #fff #808080 #808080 #fff;
+  padding: 4px 8px;
+  gap: 8px;
+  backdrop-filter: none;
+}
+.brand {
+  background: linear-gradient(90deg, #000080, #1084d0);
+  border: 1px solid #000;
+  padding: 2px 8px 2px 4px;
+  color: #fff;
+}
+.brand-mark {
+  background: #c0c0c0;
+  color: #000080;
+  border: 1px solid #808080;
+  width: 22px;
+  height: 22px;
+  line-height: 20px;
+}
+.brand-text { color: #fff; }
+.brand-text em { color: #ffff00; font-style: normal; }
+.badge { background: #c0c0c0; color: #000; border: 1px solid #808080; }
+.nav a { color: #000080; text-decoration: underline; font-size: 12px; }
+.nav a:hover { color: #000; }
+
+.searchbox {
+  background: #fff;
+  border: 2px solid;
+  border-color: #808080 #fff #fff #808080;
+  padding: 1px 4px;
+}
+.searchbox input {
+  background: transparent !important;
+  border: none !important;
+  color: #000;
+  font-size: 12px;
+}
+.searchbox .hint { background: #c0c0c0; border: 1px solid #808080; color: #000; }
+.search-modes {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 6px;
+  background: #c0c0c0;
+  border: 1px solid #808080;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.search-modes label { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
+.search-modes input { margin: 0; }
+
+.app {
+  background: #c0c0c0;
+  border: 2px solid;
+  border-color: #fff #808080 #808080 #fff;
+  margin: 10px auto;
+  max-width: 1180px;
+  padding: 14px 16px 24px;
+  box-shadow: none;
+}
+.hero, .card, .panel, .role-panel, .toc, .related, .empty-state {
+  background: #c0c0c0;
+  border: 2px solid;
+  border-color: #fff #808080 #808080 #fff;
+}
+.hero h1 { font-size: 26px; color: #000080; }
+.hero p { color: #000; }
+
+h1, h2, h3, h4 { font-family: inherit; color: #000; }
+.page-head h1 { font-size: 20px; }
+.page-head .sub, .r-meta { color: #404040; }
+
+.btn, button, .icon-btn, select {
+  font-family: inherit;
+  font-size: 12px;
+  background: #c0c0c0;
+  color: #000;
+  border: 2px solid;
+  border-color: #fff #808080 #808080 #fff;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+.btn:hover, button:hover { background: #d4d0c8; text-decoration: none; }
+.btn:active, button:active { border-color: #808080 #fff #fff #808080; }
+.btn.primary { font-weight: bold; color: #000; background: #c0c0c0; }
+.btn.danger { color: #cc0000; }
+.btn.disabled { color: #808080; }
+
+input[type=search], input[type=text], input[type=number], input[type=password],
+input:not([type]), textarea {
+  background: #fff;
+  color: #000;
+  border: 2px solid;
+  border-color: #808080 #fff #fff #808080;
+  padding: 3px 6px;
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.result-list { border: none; background: transparent; }
+.result {
+  display: block;
+  background: #c0c0c0;
+  border: 1px solid #a0a0a0;
+  padding: 3px 8px;
+  margin: 1px 0;
+  color: #000;
+}
+.result:hover { background: #000080; color: #fff; text-decoration: none; }
+.result:hover .r-title, .result:hover .r-meta, .result:hover .r-body { color: #fff; }
+.r-title { color: #000080; font-weight: bold; }
+
+.tag, .alias-chip, .attr-chip {
+  background: #c0c0c0;
+  border: 2px solid;
+  border-color: #fff #808080 #808080 #fff;
+  padding: 1px 6px;
+  color: #000;
+}
+.tag:hover, .alias-chip:hover, .attr-chip:hover { background: #d4d0c8; text-decoration: none; }
+.tag.alt { border-style: solid; }
+
+.wiki-body {
+  background: #fff;
+  color: #000;
+  border: 2px solid;
+  border-color: #808080 #fff #fff #808080;
+  padding: 12px 16px;
+}
+.wiki-body a { color: #0000ee; }
+.wiki-body a:visited { color: #551a8b; }
+.wiki-body .wiki-link.missing { color: #808080; }
+
+.pager {
+  background: #c0c0c0;
+  border: 2px solid;
+  border-color: #fff #808080 #808080 #fff;
+  padding: 4px 8px;
+}
+.footer {
+  background: #c0c0c0;
+  border: 2px solid;
+  border-color: #fff #808080 #808080 #fff;
+  color: #000;
+  font-size: 11px;
+}
+.toast {
+  background: #ffffe1;
+  border: 1px solid #000;
+  color: #000;
+}
+pre, code, .code {
+  background: #fff;
+  color: #000;
+  border: 1px solid #808080;
+  font-family: var(--mono);
+}
+#themeBtn { display: none; }
+
+::-webkit-scrollbar { width: 16px; height: 16px; background: #c0c0c0; }
+::-webkit-scrollbar-thumb {
+  background: #c0c0c0;
+  border: 2px solid;
+  border-color: #fff #808080 #808080 #fff;
+}
+::-webkit-scrollbar-button {
+  background: #c0c0c0;
+  border: 2px solid;
+  border-color: #fff #808080 #808080 #fff;
+  height: 16px;
+  width: 16px;
 }

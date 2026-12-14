@@ -25,8 +25,8 @@
   var suggest = document.getElementById("suggest");
   var toastEl = document.getElementById("toast");
   var toastTimer = null;
-  var semToggle = document.getElementById("semToggle");
-  var semMode = localStorage.getItem("dbw-semantic") === "1";
+  var searchModes = document.getElementById("searchModes");
+  var searchMode = localStorage.getItem("dbw-smode") || "normal";
 
   /* ---------------------------------------------------------------- utils */
 
@@ -965,8 +965,10 @@
       suggest.hidden = true;
       if (!q) return;
       if (state.fts === null) state.fts = true;
-      var url = "/search?q=" + encodeURIComponent(q);
-      if (semMode) url += "&semantic=1";
+      var url;
+      if (searchMode === "attr") url = "/attr/" + encodeURIComponent(q);
+      else if (searchMode === "semantic") url = "/search?q=" + encodeURIComponent(q) + "&semantic=1";
+      else url = "/search?q=" + encodeURIComponent(q);
       setHash(url);
     } else if (e.key === "Escape") {
       suggest.hidden = true;
@@ -1010,25 +1012,21 @@
     renderRandom();
   });
 
-  function applySemMode(on) {
-    semMode = !!on;
-    localStorage.setItem("dbw-semantic", semMode ? "1" : "0");
-    if (semToggle) {
-      semToggle.classList.toggle("on", semMode);
-      semToggle.textContent = semMode ? "语义 ON" : "语义";
-      semToggle.title = semMode
-        ? "语义搜索已开启：按回车触发 embedding"
-        : "开启语义搜索（只在回车时调用 embedding）";
-    }
+  function applySearchMode(mode) {
+    searchMode = mode;
+    localStorage.setItem("dbw-smode", mode);
+    var radios = document.querySelectorAll('input[name="smode"]');
+    Array.prototype.forEach.call(radios, function (r) { r.checked = r.value === mode; });
     if (input) {
-      input.placeholder = semMode ? "语义搜索（回车触发）…" : "搜索标签 / 角色 / 画师 / 术语…";
+      input.placeholder =
+        mode === "attr" ? "输入属性 tag，例如 twintails…" :
+        mode === "semantic" ? "语义搜索（回车触发）…" : "搜索标签 / 角色 / 画师 / 术语…";
     }
   }
-  applySemMode(semMode);
-  if (semToggle) {
-    semToggle.addEventListener("click", function () {
-      applySemMode(!semMode);
-      if (location.hash.indexOf("#/search") === 0) route();
+  applySearchMode(searchMode);
+  if (searchModes) {
+    searchModes.addEventListener("change", function (e) {
+      if (e.target && e.target.name === "smode") applySearchMode(e.target.value);
     });
   }
 

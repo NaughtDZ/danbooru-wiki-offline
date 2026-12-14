@@ -21,7 +21,11 @@
     <kbd class="hint">/</kbd>
     <div class="suggest" id="suggest" hidden></div>
   </div>
-  <button id="semToggle" class="sem-toggle" type="button" title="开启语义搜索（只在回车时调用 embedding）">语义</button>
+  <div class="search-modes" id="searchModes" role="radiogroup" aria-label="搜索模式">
+    <label title="普通关键词搜索"><input type="radio" name="smode" value="normal">普通</label>
+    <label title="语义搜索（回车时调用 embedding）"><input type="radio" name="smode" value="semantic">语义</label>
+    <label title="按角色属性反查角色"><input type="radio" name="smode" value="attr">角色属性</label>
+  </div>
   <nav class="nav">
     <a href="#/help">帮助</a>
     <a href="#/recent">最近更新</a>
