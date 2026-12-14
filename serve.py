@@ -602,6 +602,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.api_role_similar(qs)
             if path == "/api/v1/attr/cooccur":
                 return self.api_attr_cooccur(qs)
+            if path == "/api/v1/gacha":
+                return self.api_gacha(qs)
             if path == "/api/v1/role":
                 return self.api_role(qs)
             if path == "/api/v1/openapi.json":
@@ -1089,6 +1091,76 @@ class Handler(SimpleHTTPRequestHandler):
                 "ok": True,
                 "attr": tag,
                 "cooccur": [{"tag": x["tag"], "score": round(x["score"], 4)} for x in rows],
+            }
+        )
+
+    def api_gacha(self, qs):
+        import random
+
+        caps = {"quality": 5, "character": 5, "copyright": 3, "general": 60, "artist": 3, "meta": 5}
+        counts = {}
+        for key, cap in caps.items():
+            try:
+                counts[key] = max(0, min(int(self.arg(qs, key, "0") or 0), cap))
+            except ValueError:
+                counts[key] = 0
+        if not os.path.exists(DB_PATH):
+            self.send_json({"ok": False, "error": "wiki.db missing"})
+            return
+        conn = open_db()
+        try:
+            def pick(category, n, extra=None):
+                if n <= 0:
+                    return []
+                sql = "SELECT title FROM pages WHERE category=?"
+                params = [category]
+                if extra:
+                    sql += " AND " + extra
+                sql += " ORDER BY RANDOM() LIMIT ?"
+                params.append(n)
+                return [r["title"] for r in conn.execute(sql, params)]
+
+            picked = {
+                "quality": [],
+                "character": pick(4, counts["character"], "post_count >= 20"),
+                "copyright": pick(3, counts["copyright"], "post_count >= 20"),
+                "general": pick(0, counts["general"], "post_count >= 100"),
+                "artist": pick(1, counts["artist"], "post_count >= 100"),
+                "meta": pick(5, counts["meta"], "post_count >= 100"),
+            }
+            if counts["quality"]:
+                quality = [
+                    "masterpiece", "best_quality", "good_quality", "great_quality",
+                    "amazing_quality", "ultra_quality", "highres", "absurdres",
+                    "incredibly_absurdres", "very_highres", "high_resolution", "4k", "8k",
+                ]
+                placeholders = ",".join("?" for _ in quality)
+                rows = conn.execute(
+                    "SELECT title FROM pages WHERE category=5 AND title IN (%s) "
+                    "ORDER BY RANDOM() LIMIT ?" % placeholders,
+                    tuple(quality) + (counts["quality"],),
+                ).fetchall()
+                picked["quality"] = [r["title"] for r in rows]
+        finally:
+            conn.close()
+
+        tags = []
+        seen = set()
+        for key in ("quality", "character", "copyright", "general", "artist", "meta"):
+            for tag in picked[key]:
+                if tag not in seen:
+                    seen.add(tag)
+                    tags.append(tag)
+        if "solo" in seen:
+            drop = {"2girls", "3girls", "2boys", "3boys", "multiple_girls", "multiple_boys", "multiple_others"}
+            tags = [t for t in tags if t not in drop]
+        self.send_json(
+            {
+                "ok": True,
+                "tags": tags,
+                "by_category": picked,
+                "counts": counts,
+                "conflict_note": "solo 与 2girls/2boys 等互斥，已自动去重/过滤",
             }
         )
 

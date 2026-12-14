@@ -176,6 +176,8 @@
       renderSearch(q, semantic, page, size);
     } else if (parts[0] === "attr" && parts[1]) {
       renderAttr(decodeURIComponent(parts.slice(1).join("/")), query);
+    } else if (parts[0] === "gacha") {
+      renderGacha();
     } else if (parts[0] === "help") {
       renderHelp();
     } else if (parts[0] === "recent") {
@@ -489,6 +491,63 @@
           }).join("") + "</div>";
       })
       .catch(function () { el.innerHTML = ""; });
+  }
+
+  function renderGacha() {
+    document.title = "提示词抽卡 · Danbooru Wiki";
+    var fields = [
+      ["quality", "质量", 2, "masterpiece / best_quality"],
+      ["character", "角色", 1, "character tag"],
+      ["copyright", "作品", 1, "copyright tag"],
+      ["general", "通用", 12, "外观 / 服装 / 动作 / 场景"],
+      ["artist", "画师", 0, "artist tag"],
+      ["meta", "元数据", 0, "highres 等"],
+    ];
+    app.innerHTML =
+      '<div class="crumb"><a href="#/">首页</a><span>/</span>抽卡</div>' +
+      '<div class="page-head"><h1>提示词抽卡</h1><span class="sub">按类别指定数量，随机抽 tag</span></div>' +
+      '<div class="gacha-form">' + fields.map(function (f) {
+        return '<label class="gacha-row"><span>' + f[1] + "<em>" + f[3] + "</em></span>" +
+          '<input type="number" min="0" max="60" value="' + f[2] + '" data-gacha="' + f[0] + '">' +
+          "</label>";
+      }).join("") + "</div>" +
+      '<div class="actions" style="margin:10px 0">' +
+        '<button class="btn primary" id="gachaGo">抽卡</button> ' +
+        '<button class="btn" id="gachaCopy">复制 tag 串</button> ' +
+        '<span id="gachaMsg" class="hint"></span>' +
+      "</div>" +
+      '<div id="gachaResult"></div>';
+    function run() {
+      var qs = fields.map(function (f) {
+        var el = document.querySelector('[data-gacha="' + f[0] + '"]');
+        return f[0] + "=" + encodeURIComponent(el ? el.value : "0");
+      }).join("&");
+      document.getElementById("gachaMsg").textContent = "抽卡中…";
+      fetch("/api/v1/gacha?" + qs)
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          var el = document.getElementById("gachaResult");
+          if (!d.ok) {
+            el.innerHTML = '<div class="empty-state">' + esc(d.error || "抽卡失败") + "</div>";
+            return;
+          }
+          document.getElementById("gachaMsg").textContent = "共 " + d.tags.length + " 个 tag";
+          el.innerHTML = '<div class="gacha-out">' + d.tags.map(function (t) {
+            return '<a class="tag" href="#/search?q=' + encodeURIComponent(t) + '">' + esc(t) + "</a>";
+          }).join("") + "</div>" +
+            '<div class="gacha-text" id="gachaText">' + esc(d.tags.join(", ")) + "</div>";
+        })
+        .catch(function (e) {
+          document.getElementById("gachaMsg").textContent = e.message;
+        });
+    }
+    document.getElementById("gachaGo").addEventListener("click", run);
+    document.getElementById("gachaCopy").addEventListener("click", function () {
+      var el = document.getElementById("gachaText");
+      if (el && navigator.clipboard) {
+        navigator.clipboard.writeText(el.textContent).then(function () { toast("已复制 tag 串"); });
+      }
+    });
   }
 
   function runSemantic(query, opts) {
